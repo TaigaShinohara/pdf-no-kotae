@@ -1,0 +1,20 @@
+# 署名鍵・鍵パスワード（絶対にコミットしない）
+.local/
+
+# ローカルビルド環境（ミラー・Gradleホーム・pubキャッシュ・ビルドログ）
+app/.local-build/
+
+# ビルド成果物（ソースと署名鍵から再生成できる）
+app/build/
+app/android/.gradle/
+*.apk
+*.aab
+
+# Flutter 生成物（app/.gitignore と重ねて保険）
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/android/local.properties
+
+# golden テストの失敗差分（R-14：掃除対象の置き場）
+app/test/failures/
