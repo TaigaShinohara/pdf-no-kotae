@@ -45,6 +45,21 @@
                 <data android:mimeType="application/pdf"/>
             </intent-filter>
         </activity>
+        <!-- v1.6.1：ML Kit の診断送信を止める。transport-backend-cct の
+             AAR が TransportBackendDiscovery サービスへ差し込む
+             backend: メタデータ（送信バックエンドの登録）だけを取り除く。
+             バックエンド未登録の場合、計測イベントは transport-runtime が
+             保存・送信前に破棄する。モジュール自体は ML Kit のロガーが
+             参照する CCTDestination を含むため除外できない（v1.6.0 の
+             除外がスキャン起動時クラッシュの原因。docs/FIX_v1.6.1.md）。
+             INTERNET 権限も除去済みのため、アプリプロセスは通信できない。 -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="merge">
+            <meta-data
+                android:name="backend:com.google.android.datatransport.cct.CctBackendFactory"
+                tools:node="remove" />
+        </service>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

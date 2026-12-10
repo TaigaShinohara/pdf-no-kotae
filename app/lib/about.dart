@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'core.dart';
 
 /// アプリの表示バージョン（pubspec.yaml の version と揃える）
-const String appVersionLabel = '1.6.0';
+const String appVersionLabel = '1.6.1';
 
 /// プライバシーポリシーの全文（C-3）。
 /// 正本は docs/PRIVACY_POLICY.md と同じ文面を保つこと。

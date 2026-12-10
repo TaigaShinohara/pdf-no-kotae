@@ -64,13 +64,21 @@ flutter {
     source = "../.."
 }
 
-// R-01（v1.6.0）：ML Kit の診断データ送信部品を依存から除外する。
-// com.google.mlkit:common が引き込む transport-backend-cct は、端末情報・
-// アプリ情報・端末ID・パフォーマンス指標を Google へ送るための部品で、
-// これが INTERNET 権限の出所にもなっていた。本アプリは「端末から出さない」
-// が設計の柱のため、部品ごと外して申告（収集なし）と実態を一致させる。
-// バックエンドが無い場合、計測イベントは端末内で破棄されるだけで、
-// OCR（文字化）・スキャン等の ML Kit 本体の機能には影響しない。
-configurations.all {
-    exclude(group = "com.google.android.datatransport", module = "transport-backend-cct")
-}
+// R-01（v1.6.0→v1.6.1で方式変更）：ML Kit の診断データ送信を止める。
+//
+// v1.6.0 では transport-backend-cct を Gradle でモジュールごと除外したが、
+// その AAR には送信部品（CctTransportBackend 等）だけでなく、ML Kit の
+// ログ基盤クラス（com.google.android.datatransport.cct.CCTDestination）が
+// 同梱されており、除外でそのクラスまで消えた。ML Kit のロガー
+// （common の zzsp／document-scanner の zztx）はコンストラクタ冒頭で
+// CCTDestination.INSTANCE を参照するため、スキャン起動時に
+// NoClassDefFoundError でアプリごと落ちる不具合になった（実機報告
+// 2026-12-10、dex 解析で証拠確認済み。記録 docs/FIX_v1.6.1.md）。
+//
+// v1.6.1 の方式：モジュールは依存に戻し、送信経路だけをマニフェストで断つ。
+//   1. AndroidManifest で TransportBackendDiscovery の backend: メタデータを
+//      除去 → バックエンドが登録されず、計測イベントは transport-runtime が
+//      保存前に破棄する（DefaultScheduler のバイトコードで確認済み）
+//   2. INTERNET / ACCESS_NETWORK_STATE は tools:node="remove" で除去済み
+//      → アプリプロセスは OS レベルで通信できない
+// 検証は app/verify_release_apk.sh（APK の権限・マニフェスト・dex を実測）。
