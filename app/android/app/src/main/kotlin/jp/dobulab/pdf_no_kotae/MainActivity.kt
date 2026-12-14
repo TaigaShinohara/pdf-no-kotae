@@ -243,7 +243,12 @@ class MainActivity : FlutterActivity() {
             if (uri.scheme == "file") {
                 uri.path
             } else {
-                val dest = File(cacheDir, "shared_${System.currentTimeMillis()}.pdf")
+                // v1.7.0：Office 文書も受け取るため、コピー先の拡張子は
+                // 元ファイル名（無ければ MIME タイプ）から決める
+                val dest = File(
+                    cacheDir,
+                    "shared_${System.currentTimeMillis()}.${sharedExtension(uri, intent.type)}"
+                )
                 contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(dest).use { out -> input.copyTo(out) }
                 }
@@ -251,6 +256,35 @@ class MainActivity : FlutterActivity() {
             }
         } catch (e: Exception) {
             null
+        }
+    }
+
+    /// 共有されたファイルの拡張子を決める（表示名 → MIME の順に判定し、
+    /// 分からなければ従来どおり pdf とみなす）
+    private fun sharedExtension(uri: Uri, mime: String?): String {
+        val known = setOf("pdf", "docx", "pptx", "xlsx", "doc", "ppt", "xls")
+        try {
+            contentResolver.query(
+                uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val name = cursor.getString(0) ?: ""
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    if (ext in known) return ext
+                }
+            }
+        } catch (e: Exception) {
+            // 表示名が取れなくても MIME で判定する
+        }
+        return when (mime) {
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+            "application/msword" -> "doc"
+            "application/vnd.ms-powerpoint" -> "ppt"
+            "application/vnd.ms-excel" -> "xls"
+            else -> "pdf"
         }
     }
 }

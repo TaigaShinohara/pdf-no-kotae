@@ -117,6 +117,7 @@ class PdfDoc {
     this.viewMode = -1,
     this.spreadMode = false,
     this.fromScan = false,
+    this.kind = 'pdf',
     this.bookmarks = const [],
     this.annotations = const [],
     this.lastJobNote,
@@ -143,6 +144,9 @@ class PdfDoc {
   bool spreadMode;
   // カメラスキャンで作った文書か（F42/F44：本棚で文字化への案内を出す）
   bool fromScan;
+  // 文書の形式（v1.7.0）：'pdf' | 'docx' | 'pptx' | 'xlsx'。
+  // Office 文書は簡易ビューアで開く。旧データ（項目なし）は 'pdf' として読む
+  final String kind;
   List<int> bookmarks; // 0-based pages
   List<Annotation> annotations;
   // OCR・変換ジョブの直近の結果（UX-02：本棚の印と、開いた時の通知の受け皿。
@@ -154,6 +158,17 @@ class PdfDoc {
 
   double get progress =>
       pageCount <= 0 ? 0 : ((lastPage + 1) / pageCount).clamp(0.0, 1.0);
+
+  /// Office 文書（簡易ビューアで開く）か
+  bool get isOffice => kind != 'pdf';
+
+  /// 形式の表示名（本棚・ビューア用）
+  String get kindLabel => switch (kind) {
+        'docx' => 'Word文書',
+        'pptx' => 'PowerPoint文書',
+        'xlsx' => 'Excel文書',
+        _ => 'PDF',
+      };
 
   /// 実効の表示モード。旧データ（viewMode 未設定）は verticalMode から決める。
   int get effectiveViewMode =>
@@ -180,6 +195,7 @@ class PdfDoc {
         'viewMode': viewMode,
         'spreadMode': spreadMode,
         'fromScan': fromScan,
+        'kind': kind,
         'bookmarks': bookmarks,
         'annotations': annotations.map((a) => a.toJson()).toList(),
         'lastJobNote': lastJobNote,
@@ -203,6 +219,7 @@ class PdfDoc {
         viewMode: (j['viewMode'] as num?)?.toInt() ?? -1,
         spreadMode: j['spreadMode'] as bool? ?? false,
         fromScan: j['fromScan'] as bool? ?? false,
+        kind: j['kind'] as String? ?? 'pdf',
         bookmarks: (j['bookmarks'] as List?)
                 ?.whereType<num>()
                 .map((e) => e.toInt())
@@ -366,6 +383,24 @@ class LibraryStore extends ChangeNotifier {
       isSample: isSample,
       fromScan: fromScan,
       lastOpenedAt: isSample ? 1 : DateTime.now().millisecondsSinceEpoch,
+    );
+    docs.add(doc);
+    await save();
+    return doc;
+  }
+
+  /// Office 文書（docx/pptx/xlsx）を本棚へ取り込む（v1.7.0）。
+  /// 元の形式のまま files/ に置き、簡易ビューアで開く。
+  Future<PdfDoc> importOfficeFile(File src, {required String kind}) async {
+    final id = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    final fileName = '$id.$kind';
+    await src.copy(p.join(filesDir.path, fileName));
+    final doc = PdfDoc(
+      id: id,
+      title: p.basenameWithoutExtension(src.path).replaceAll('_', ' '),
+      fileName: fileName,
+      kind: kind,
+      lastOpenedAt: DateTime.now().millisecondsSinceEpoch,
     );
     docs.add(doc);
     await save();

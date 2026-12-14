@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import 'core.dart';
+import 'office.dart';
+import 'office_viewer.dart';
 import 'pdf_ops.dart';
 import 'reader.dart';
 import 'services.dart';
@@ -105,10 +107,24 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
-  /// 共有された PDF を本棚に取り込んで、そのまま開く。
+  /// 共有されたファイルを本棚に取り込んで、そのまま開く。
   /// 起動時の回収（_handleSharedIntent）と実行中の受け取り（_onIntentCall）の共通処理。
+  /// v1.7.0：PDF に加えて Office 文書（簡易表示）も受け取る。
   Future<void> _importSharedFile(String path) async {
     try {
+      final kind = officeKindOfFileName(path);
+      if (kind == 'legacy') {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text(legacyOfficeMessage)));
+        }
+        return;
+      }
+      if (kind != null) {
+        final doc = await _store.importOfficeFile(File(path), kind: kind);
+        if (mounted) _openDoc(doc);
+        return;
+      }
       final doc = await _store.importFile(File(path));
       final bytes = await File(_store.filePathOf(doc)).readAsBytes();
       try {
@@ -146,6 +162,20 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _openDoc(PdfDoc doc, {bool startWithSign = false}) {
+    // v1.7.0：Office 文書は簡易ビューアで開く
+    if (doc.isOffice) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => OfficeViewerScreen(
+            store: _store,
+            doc: doc,
+            onOpenPdfDoc: (pdfDoc) => _openDoc(pdfDoc),
+          ),
+        ),
+      );
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(

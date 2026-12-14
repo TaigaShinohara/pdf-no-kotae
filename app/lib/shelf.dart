@@ -11,6 +11,7 @@ import 'about.dart';
 import 'core.dart';
 import 'device_scan.dart';
 import 'doc_convert.dart';
+import 'office.dart';
 import 'pdf_ops.dart';
 import 'services.dart';
 
@@ -103,9 +104,23 @@ class _ShelfScreenState extends State<ShelfScreen> {
     return set.toList()..sort();
   }
 
-  /// 選んだPDFファイル1件を本棚へ取り込む（ページ数も取っておく）
+  /// 選んだファイル1件を本棚へ取り込む（PDFはページ数も取っておく。
+  /// Office 文書は元の形式のまま取り込み、簡易ビューアで開く。v1.7.0）
   Future<PdfDoc?> _importPicked(PlatformFile f) async {
     if (f.path == null) return null;
+    final kind = officeKindOfFileName(f.name);
+    if (kind == 'legacy') {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text(legacyOfficeMessage)));
+      }
+      return null;
+    }
+    if (kind != null) {
+      final doc = await store.importOfficeFile(File(f.path!), kind: kind);
+      if (mounted) setState(() {});
+      return doc;
+    }
     final doc = await store.importFile(File(f.path!));
     try {
       final bytes = await File(store.filePathOf(doc)).readAsBytes();
@@ -118,10 +133,29 @@ class _ShelfScreenState extends State<ShelfScreen> {
     return doc;
   }
 
+  /// ファイル選択で選べる拡張子（PDF＋Office。旧形式は案内を出すため含む）
+  static const _pickExtensions = [
+    'pdf', 'docx', 'pptx', 'xlsx', 'doc', 'ppt', 'xls',
+  ];
+
   Future<void> _pickPdf() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['pdf'],
+      allowedExtensions: _pickExtensions,
+      allowMultiple: true,
+    );
+    if (result == null) return;
+    for (final f in result.files) {
+      await _importPicked(f);
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// v1.7.0：Office 文書だけを選んで取り込む（簡易表示）
+  Future<void> _pickOffice() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['docx', 'pptx', 'xlsx', 'doc', 'ppt', 'xls'],
       allowMultiple: true,
     );
     if (result == null) return;
@@ -135,7 +169,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
   Future<void> _pickAndOpen() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['pdf'],
+      allowedExtensions: _pickExtensions,
       allowMultiple: false,
     );
     if (result == null || result.files.isEmpty) return;
@@ -234,6 +268,12 @@ class _ShelfScreenState extends State<ShelfScreen> {
               onTap: () => Navigator.pop(c, 'device'),
             ),
             ListTile(
+              leading: const Icon(Icons.description),
+              title: const Text('Word／Excel／PowerPointを開く（簡易表示）'),
+              subtitle: const Text('元のレイアウトは再現されません。読むだけならそのまま開けます'),
+              onTap: () => Navigator.pop(c, 'office'),
+            ),
+            ListTile(
               leading: const Icon(Icons.document_scanner),
               title: const Text('スキャンしてPDFを作る'),
               subtitle: const Text('紙をカメラで撮ってPDFにします'),
@@ -268,6 +308,8 @@ class _ShelfScreenState extends State<ShelfScreen> {
     switch (choice) {
       case 'pdf':
         await _pickPdf();
+      case 'office':
+        await _pickOffice();
       case 'images':
         await _pickImages();
       case 'device':
@@ -494,8 +536,9 @@ class _ShelfScreenState extends State<ShelfScreen> {
       ),
     );
     if (format == null) return;
-    final targets =
-        store.docs.where((d) => _selected.contains(d.id)).toList();
+    final targets = store.docs
+        .where((d) => _selected.contains(d.id) && !d.isOffice)
+        .toList();
     if (targets.isEmpty) return;
     final progress = ValueNotifier<String>('0 / ${targets.length}');
     showDialog<void>(
@@ -540,8 +583,9 @@ class _ShelfScreenState extends State<ShelfScreen> {
   }
 
   Future<void> _mergeSelected() async {
-    final targets =
-        store.docs.where((d) => _selected.contains(d.id)).toList();
+    final targets = store.docs
+        .where((d) => _selected.contains(d.id) && !d.isOffice)
+        .toList();
     if (targets.length < 2) return;
     try {
       // v1.5.0：ファイル読み込みも try の中へ（欠けたファイルで
@@ -574,11 +618,13 @@ class _ShelfScreenState extends State<ShelfScreen> {
       context: context,
       builder: (c) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-            leading: const Icon(Icons.check_circle_outline),
-            title: const Text('複数選ぶ（結合）'),
-            onTap: () => Navigator.pop(c, 'select'),
-          ),
+          // Office 文書は結合・印つき保存の対象外（PDFにしてから使う）
+          if (!doc.isOffice)
+            ListTile(
+              leading: const Icon(Icons.check_circle_outline),
+              title: const Text('複数選ぶ（結合）'),
+              onTap: () => Navigator.pop(c, 'select'),
+            ),
           ListTile(
             leading: Icon(doc.favorite ? Icons.star : Icons.star_border),
             title: Text(doc.favorite ? 'お気に入りから外す' : 'お気に入りにする'),
@@ -599,12 +645,13 @@ class _ShelfScreenState extends State<ShelfScreen> {
             title: const Text('共有する'),
             onTap: () => Navigator.pop(c, 'share'),
           ),
-          ListTile(
-            leading: const Icon(Icons.save_alt),
-            title: const Text('ファイルとして保存（印つき）'),
-            subtitle: const Text('印を付けたPDFを本棚にもう1件置きます'),
-            onTap: () => Navigator.pop(c, 'savecopy'),
-          ),
+          if (!doc.isOffice)
+            ListTile(
+              leading: const Icon(Icons.save_alt),
+              title: const Text('ファイルとして保存（印つき）'),
+              subtitle: const Text('印を付けたPDFを本棚にもう1件置きます'),
+              onTap: () => Navigator.pop(c, 'savecopy'),
+            ),
           if (doc.lastJobOutputs.isNotEmpty)
             ListTile(
               leading: const Icon(Icons.output),
@@ -719,6 +766,33 @@ class _ShelfScreenState extends State<ShelfScreen> {
     if (mounted) setState(() {});
   }
 
+  /// Office 文書のアイコン（形式ごとに色と形を変える）
+  Widget _officeIcon(PdfDoc doc) {
+    final (icon, color) = switch (doc.kind) {
+      'docx' => (Icons.description, Colors.blue),
+      'pptx' => (Icons.slideshow, Colors.orange),
+      'xlsx' => (Icons.table_chart, Colors.green),
+      _ => (Icons.insert_drive_file, Colors.grey),
+    };
+    return Container(
+      color: Colors.grey.shade200,
+      child: Icon(icon, color: color),
+    );
+  }
+
+  /// Office 文書の補足行（簡易表示であることを本棚でも示す）
+  String _officeSubtitle(PdfDoc doc) {
+    return switch (doc.kind) {
+      'pptx' => doc.pageCount > 0
+          ? 'PowerPoint文書 ・ ${doc.pageCount}スライド（簡易表示）'
+          : 'PowerPoint文書（簡易表示）',
+      'xlsx' => doc.pageCount > 0
+          ? 'Excel文書 ・ ${doc.pageCount}シート（簡易表示）'
+          : 'Excel文書（簡易表示）',
+      _ => 'Word文書（簡易表示）',
+    };
+  }
+
   Widget _docTile(PdfDoc doc) {
     final selected = _selected.contains(doc.id);
     return ListTile(
@@ -726,18 +800,22 @@ class _ShelfScreenState extends State<ShelfScreen> {
       leading: SizedBox(
         width: 44,
         height: 56,
-        child: FutureBuilder<List<int>?>(
-          future: _thumb(store, doc),
-          builder: (c, snap) {
-            if (snap.hasData && snap.data != null) {
-              return Image.memory(Uint8List.fromList(snap.data!), fit: BoxFit.cover);
-            }
-            return Container(
-              color: Colors.grey.shade200,
-              child: const Icon(Icons.picture_as_pdf, color: Colors.red),
-            );
-          },
-        ),
+        child: doc.isOffice
+            ? _officeIcon(doc)
+            : FutureBuilder<List<int>?>(
+                future: _thumb(store, doc),
+                builder: (c, snap) {
+                  if (snap.hasData && snap.data != null) {
+                    return Image.memory(Uint8List.fromList(snap.data!),
+                        fit: BoxFit.cover);
+                  }
+                  return Container(
+                    color: Colors.grey.shade200,
+                    child:
+                        const Icon(Icons.picture_as_pdf, color: Colors.red),
+                  );
+                },
+              ),
       ),
       title: Row(
         children: [
@@ -756,11 +834,15 @@ class _ShelfScreenState extends State<ShelfScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // UX-16：OCR完了は意味の読めないアイコンではなく文言で出す
-          Text(doc.pageCount > 0
-              ? '${doc.lastPage + 1} / ${doc.pageCount} ページ${doc.ocrDone ? ' ・ 文字化済み' : ''}'
-              : 'ページ数は開くと分かります'),
-          if (doc.pageCount > 0)
-            LinearProgressIndicator(value: doc.progress, minHeight: 3),
+          if (doc.isOffice)
+            Text(_officeSubtitle(doc))
+          else ...[
+            Text(doc.pageCount > 0
+                ? '${doc.lastPage + 1} / ${doc.pageCount} ページ${doc.ocrDone ? ' ・ 文字化済み' : ''}'
+                : 'ページ数は開くと分かります'),
+            if (doc.pageCount > 0)
+              LinearProgressIndicator(value: doc.progress, minHeight: 3),
+          ],
           // F44：スキャンした文書は、文字化で編集可能な形（Word等）にできることを伝える
           if (doc.fromScan && !doc.ocrDone)
             const Padding(
@@ -823,6 +905,11 @@ class _ShelfScreenState extends State<ShelfScreen> {
           : null,
       onTap: () {
         if (_selectMode) {
+          if (doc.isOffice) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                content: Text('Office文書は、開いて「PDFにする」から選べるようになります')));
+            return;
+          }
           setState(() {
             selected ? _selected.remove(doc.id) : _selected.add(doc.id);
           });
