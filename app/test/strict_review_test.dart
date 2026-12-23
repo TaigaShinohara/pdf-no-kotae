@@ -83,7 +83,7 @@ Future<void> settle(WidgetTester tester) async {
 }
 
 Future<void> openTool(WidgetTester tester, String label) async {
-  await tester.tap(find.text('道具').first);
+  await tester.tap(find.text('その他').first);
   await settle(tester);
   final item =
       find.descendant(of: find.byType(ToolSheet), matching: find.text(label));
@@ -93,7 +93,7 @@ Future<void> openTool(WidgetTester tester, String label) async {
 }
 
 Future<void> startWriting(WidgetTester tester) async {
-  await openTool(tester, '書く');
+  await tester.tap(find.text('書く'));
   await tester.pump(const Duration(milliseconds: 500));
 }
 
@@ -111,16 +111,16 @@ void main() {
   testWidgets('ページの外の余白でも、バーを出し入れできる', (tester) async {
     setScreen(tester, const Size(360, 800));
     await openReader(tester);
-    final shown = find.text('道具').evaluate().isNotEmpty;
+    final shown = find.text('その他').evaluate().isNotEmpty;
     for (final want in [!shown, shown]) {
-      await tester.tapAt(const Offset(180, 90)); // ページの上の余白
+      await tester.tapAt(const Offset(180, 610)); // ページの下の余白
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('道具').evaluate().isNotEmpty, want);
+      expect(find.text('その他').evaluate().isNotEmpty, want);
     }
     // ページの上は、これまでどおり1回のタップで1回だけ切り替わる
     await tester.tapAt(const Offset(180, 400));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('道具').evaluate().isNotEmpty, !shown);
+    expect(find.text('その他').evaluate().isNotEmpty, !shown);
     await closeReader(tester);
   });
 
@@ -205,7 +205,7 @@ void main() {
 
   group('署名', () {
     Future<void> makeSignature(WidgetTester tester) async {
-      await openTool(tester, '署名');
+      await tester.tap(find.text('署名'));
       await flushUntil(tester, find.text('フォームと署名'));
       await settle(tester);
       await tester.tap(find.text('文字'));
@@ -235,7 +235,7 @@ void main() {
       final file = File(store.filePathOf(doc));
       final original = file.readAsBytesSync();
       await makeSignature(tester);
-      expect(find.text('確定'), findsNothing);
+      expect(find.text('ここにサインする'), findsNothing);
 
       final body = find.byKey(const ValueKey('signature_body'));
       await tester.tapAt(tester.getCenter(find.byType(Image).first));
@@ -276,7 +276,7 @@ void main() {
       await tester.pump();
       expect(doc.annotations, isEmpty);
 
-      await tester.tap(find.text('確定'));
+      await tester.tap(find.text('ここにサインする'));
       await flushUntil(tester, find.text('元に戻す'));
       await tester.pump(const Duration(milliseconds: 700));
       expect(kept.last, isNull);
@@ -294,7 +294,7 @@ void main() {
       await makeSignature(tester);
       await tester.tapAt(tester.getCenter(find.byType(Image).first));
       await tester.pump(const Duration(milliseconds: 400));
-      expectOnScreen(tester, find.text('確定'));
+      expectOnScreen(tester, find.text('ここにサインする'));
       await tester.tap(find.text('やめる'));
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byKey(const ValueKey('signature_body')), findsNothing);
@@ -572,7 +572,7 @@ void main() {
       testWidgets('道具シートの最後の項目に届く（$size）', (tester) async {
         setScreen(tester, size);
         await openReader(tester);
-        await tester.tap(find.text('道具').first);
+        await tester.tap(find.text('その他').first);
         await settle(tester);
         final sheet = find.byType(ToolSheet);
         expect(sheet, findsOneWidget);
@@ -589,9 +589,9 @@ void main() {
         (tester) async {
       setScreen(tester, const Size(412, 915));
       await pumpShelf(tester);
-      expect(find.text('続きから読む'), findsOneWidget);
+      expect(find.text('続きを読む'), findsOneWidget);
       expect(find.text('変換が終わりました'), findsOneWidget);
-      await tester.longPress(find.text('続きから読む'));
+      await tester.longPress(find.text('続きを読む'));
       await settle(tester);
       expect(find.text('名前を変える'), findsOneWidget);
     });

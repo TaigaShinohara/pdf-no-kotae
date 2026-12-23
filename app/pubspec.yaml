@@ -1,7 +1,7 @@
 name: pdf_no_kotae
 description: "PDF no Kotae - PDF reader app."
 publish_to: 'none'
-version: 1.7.1+12
+version: 1.8.0+13
 
 environment:
   sdk: ^3.13.7

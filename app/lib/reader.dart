@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -8,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:pdfx/pdfx.dart';
 import 'package:printing/printing.dart';
@@ -16,9 +16,11 @@ import 'package:syncfusion_flutter_pdf/pdf.dart' show PdfPermissionsFlags;
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'core.dart';
+import 'desk_parts.dart';
 import 'page_ops.dart';
 import 'pdf_ops.dart';
 import 'services.dart';
+import 'theme.dart';
 import 'tool_sheet.dart';
 
 class ReaderScreen extends StatefulWidget {
@@ -85,6 +87,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // F06：連続スクロール表示の操作キー
   final _continuousKey = GlobalKey<_ContinuousScrollViewState>();
 
+  // 「暗くする」を反映した、画面の内側の context
+  BuildContext? _themed;
+  BuildContext get _ui => _themed?.mounted == true ? _themed! : context;
+
   LibraryStore get store => widget.store;
   PdfDoc get doc => widget.doc;
   String get path => store.filePathOf(doc);
@@ -135,6 +141,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
         content: Text(message),
+        margin: _noticeMargin,
+        behavior: SnackBarBehavior.floating,
         persist: false,
         duration: Duration(seconds: action == null ? 4 : 6),
         action: action == null
@@ -142,6 +150,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
             : SnackBarAction(label: action, onPressed: onAction!),
       ));
   }
+
+  /// 知らせは道具バーの上に出す。隠すと、次の操作まで数秒待たせてしまう
+  EdgeInsets get _noticeMargin => EdgeInsets.fromLTRB(
+      20,
+      0,
+      20,
+      _annMode != null
+          ? 152
+          : _showBars
+              ? 156
+              : 48);
 
   /// 中身を書き換えた後に読み直す
   Future<void> _reopen() async {
@@ -271,7 +290,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     while (true) {
       final ctrl = TextEditingController();
       final pw = await showDialog<String>(
-        context: context,
+        context: _ui,
         barrierDismissible: false,
         builder: (c) => AlertDialog(
           title: const Text('パスワード付きPDF'),
@@ -280,8 +299,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
             if (showWrong)
-              const Text('パスワードが違います。もう一度入れてください。',
-                  style: TextStyle(color: Colors.red))
+              Text('パスワードが違います。もう一度入れてください。',
+                  style: TextStyle(color: Theme.of(c).colorScheme.error))
             else
               const Text('開くためのパスワードを入れてください。'),
             TextField(
@@ -373,8 +392,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(note),
-        backgroundColor: failed ? Colors.red.shade700 : null,
+        content: failed
+            ? Row(children: [
+                const Icon(Icons.error, color: AppColors.paper, size: 20),
+                const SizedBox(width: 8),
+                Expanded(child: Text(note)),
+              ])
+            : Text(note),
+        backgroundColor: failed ? AppColors.danger : null,
+        margin: _noticeMargin,
+        behavior: SnackBarBehavior.floating,
         persist: false,
         duration: Duration(seconds: failed || outputs.isNotEmpty ? 8 : 4),
         action: outputs.isEmpty
@@ -498,7 +525,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Future<String?> _askNote({String initial = ''}) async {
     final ctrl = TextEditingController(text: initial);
     final text = await showDialog<String>(
-      context: context,
+      context: _ui,
       builder: (c) => AlertDialog(
         title: const Text('メモ'),
         content: TextField(
@@ -519,7 +546,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Future<void> _showAnnotation(Annotation a) async {
     final isNote = a.kind == AnnKind.note;
     final choice = await showActionSheet<String>(
-      context,
+      _ui,
       (c) => [
         if (isNote) ...[
           Padding(
@@ -531,15 +558,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
             ),
           ),
           ListTile(
-            leading: const Icon(Icons.edit),
+            leading: const Icon(Icons.edit_outlined),
             title: const Text('書き直す'),
             onTap: () => Navigator.pop(c, 'edit'),
           ),
         ],
         ListTile(
-          leading: const Icon(Icons.delete, color: Colors.red),
-          title: Text(isNote ? 'メモを消す' : 'この印を消す',
-              style: const TextStyle(color: Colors.red)),
+          leading: const Icon(Icons.delete_outline),
+          title: Text(isNote ? 'メモを消す' : 'この印を消す'),
           onTap: () => Navigator.pop(c, 'delete'),
         ),
       ],
@@ -700,113 +726,126 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // ---------- ツールシートのアクション ----------
   Future<void> _showTools() async {
     await showModalBottomSheet<void>(
-      context: context,
+      context: _ui,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (c) => ToolSheet(
-        actions: ToolActions(
+      builder: (c) {
+        VoidCallback close(void Function() then) => () {
+              Navigator.pop(c);
+              then();
+            };
+        return ToolSheet(
+          onOcr: close(_startOcr),
+          onConvert: close(_showConvertSheet),
+          onCompress: close(_showCompressSheet),
+          onSecurity: close(_showSecuritySheet),
+          onScan: close(_runScan),
+          onImageToPdf: close(_imageToPdf),
+        );
+      },
+    );
+  }
+
+  Future<void> _openPageOps() async {
+    if (_jobRunning) {
+      _toast('いまの処理が終わってから、もう一度開いてください');
+      return;
+    }
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            PageOpsScreen(store: store, doc: doc, password: _password),
+      ),
+    );
+    if (!mounted) return;
+    // ページの並びが変わっているので、位置と文字も取り直す
+    _page = doc.lastPage;
+    _texts = {};
+    _writtenIds.clear();
+    await _reopen();
+  }
+
+  Future<void> _imageToPdf() async {
+    final result = await FilePicker.platform
+        .pickFiles(type: FileType.image, allowMultiple: true);
+    if (result == null) return;
+    final files = result.files
+        .where((f) => f.path != null)
+        .map((f) => File(f.path!))
+        .toList();
+    if (files.isEmpty) return;
+    try {
+      await widget.onImportImages(files);
+      if (mounted) Navigator.pop(context);
+    } catch (_) {
+      _toast(friendlyErrorMessage('PDFを作れませんでした'));
+    }
+  }
+
+  /// 読み方：見え方の切り替えと、文書の中の移動
+  Future<void> _showReading() async {
+    await showModalBottomSheet<void>(
+      context: _ui,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (c) => StatefulBuilder(builder: (c, setSheetState) {
+        // 見え方の切り替えはシートを閉じず、後ろの紙で結果を見せる
+        void apply(VoidCallback change) {
+          setState(change);
+          setSheetState(() {});
+          store.save();
+        }
+
+        return ReadingSheet(
+          viewMode: doc.effectiveViewMode,
+          spread: doc.spreadMode,
+          dark: doc.darkMode,
           keepAwake: _keepAwake,
-          spreadMode: doc.spreadMode,
-          onWrite: () {
-            Navigator.pop(c);
-            _showWriteBar();
+          textMode: _textMode,
+          bookmarked: doc.bookmarks.contains(_page),
+          speaking: _speaking,
+          onViewMode: (v) => apply(() {
+            doc.effectiveViewMode = v;
+            _resetPageController();
+          }),
+          onSpread: (v) => apply(() {
+            doc.spreadMode = v;
+            _resetPageController();
+          }),
+          onDark: (v) => apply(() => doc.darkMode = v),
+          onKeepAwake: (v) async {
+            apply(() => _keepAwake = v);
+            v ? await WakelockPlus.enable() : await WakelockPlus.disable();
           },
-          onSign: () {
+          onTextMode: () {
             Navigator.pop(c);
-            _showSignSheet();
+            setState(() => _textMode = !_textMode);
           },
-          onPages: () async {
+          onBookmark: () {
             Navigator.pop(c);
-            if (_jobRunning) {
-              _toast('いまの処理が終わってから、もう一度開いてください');
-              return;
-            }
-            await Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => PageOpsScreen(
-                    store: store, doc: doc, password: _password),
-              ),
-            );
-            if (!mounted) return;
-            // ページの並びが変わっているので、位置と文字も取り直す
-            _page = doc.lastPage;
-            _texts = {};
-            _writtenIds.clear();
-            await _reopen();
+            _toggleBookmark();
           },
-          onSend: () {
+          onOutline: () {
             Navigator.pop(c);
-            _showSendSheet();
-          },
-          onOcr: () {
-            Navigator.pop(c);
-            _startOcr();
-          },
-          onConvert: () {
-            Navigator.pop(c);
-            _showConvertSheet();
-          },
-          onImageToPdf: () async {
-            Navigator.pop(c);
-            final result = await FilePicker.platform
-                .pickFiles(type: FileType.image, allowMultiple: true);
-            if (result == null) return;
-            final files = result.files
-                .where((f) => f.path != null)
-                .map((f) => File(f.path!))
-                .toList();
-            if (files.isEmpty) return;
-            try {
-              await widget.onImportImages(files);
-              if (mounted) Navigator.pop(context);
-            } catch (_) {
-              _toast(friendlyErrorMessage('PDFを作れませんでした'));
-            }
+            _showOutline();
           },
           onReadAloud: () {
             Navigator.pop(c);
             _toggleReadAloud();
           },
-          onToggleKeepAwake: () async {
-            Navigator.pop(c);
-            setState(() => _keepAwake = !_keepAwake);
-            if (_keepAwake) {
-              await WakelockPlus.enable();
-            } else {
-              await WakelockPlus.disable();
-            }
-          },
-          onSecurity: () {
-            Navigator.pop(c);
-            _showSecuritySheet();
-          },
-          onCompress: () {
-            Navigator.pop(c);
-            _showCompressSheet();
-          },
-          onToggleSpread: () async {
-            Navigator.pop(c);
-            doc.spreadMode = !doc.spreadMode;
-            await store.save();
-            _resetPageController();
-            setState(() {});
-          },
-          onScan: () async {
-            Navigator.pop(c);
-            await _runScan();
-          },
-        ),
-      ),
+        );
+      }),
     );
   }
 
-  /// 表示モードを順に切り替える（F06：めくり→縦ページ→連続スクロール）
-  Future<void> _cycleViewMode() async {
-    doc.effectiveViewMode = (doc.effectiveViewMode + 1) % 3;
+  Future<void> _toggleBookmark() async {
+    final had = doc.bookmarks.contains(_page);
+    setState(() => doc.bookmarks = had
+        ? ([...doc.bookmarks]..remove(_page))
+        : ([...doc.bookmarks, _page]..sort()));
     await store.save();
-    _resetPageController();
-    setState(() {});
+    _toast(had ? 'しおりを外しました' : 'しおりを付けました');
   }
 
   /// カメラスキャン（F42）。作ったPDFは本棚へ入れ、読む画面は閉じる。
@@ -828,17 +867,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Future<void> _showSecuritySheet() async {
     final hasPassword = _password != null;
     final choice = await showActionSheet<String>(
-      context,
+      _ui,
       (c) => [
         ListTile(
-          leading: const Icon(Icons.lock),
+          leading: const Icon(Icons.lock_outline),
           title: Text(hasPassword ? 'パスワードを変える' : 'パスワードを付ける'),
           subtitle: const Text('開く時にパスワードが必要になります。印刷・コピーなどの許可も選べます'),
           onTap: () => Navigator.pop(c, 'set'),
         ),
         if (hasPassword)
           ListTile(
-            leading: const Icon(Icons.lock_open),
+            leading: const Icon(Icons.lock_open_outlined),
             title: const Text('パスワードを外す'),
                         onTap: () => Navigator.pop(c, 'remove'),
           ),
@@ -858,7 +897,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     var allowCopy = true;
     var allowEdit = true;
     final ok = await showDialog<bool>(
-      context: context,
+      context: _ui,
       builder: (c) => StatefulBuilder(
         builder: (c, setDialogState) => AlertDialog(
           title: const Text('パスワードを付ける'),
@@ -879,7 +918,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               const Align(
                 alignment: Alignment.centerLeft,
                 child: Text('開いた人に許可すること',
-                    style: TextStyle(fontSize: 13, color: Colors.grey)),
+                    style: TextStyle(fontWeight: FontWeight.w700)),
               ),
               CheckboxListTile(
                 value: allowPrint,
@@ -902,8 +941,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 title: const Text('編集・注釈'),
                 dense: true,
               ),
-              const Text('許可の設定は、対応したアプリで守られます。',
-                  style: TextStyle(fontSize: 12, color: Colors.grey)),
+              Text('許可の設定は、対応したアプリで守られます。',
+                  style: Theme.of(c).textTheme.bodySmall),
             ]),
           ),
           actions: [
@@ -961,7 +1000,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _removePasswordFlow() async {
     final ok = await showDialog<bool>(
-      context: context,
+      context: _ui,
       builder: (c) => AlertDialog(
         title: const Text('パスワードを外しますか？'),
         content: const Text('この文書は、パスワードなしで開けるようになります。'),
@@ -992,7 +1031,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _showCompressSheet() async {
     final choice = await showActionSheet<String>(
-      context,
+      _ui,
       (c) => [
         ListTile(
           leading: const Icon(Icons.compress),
@@ -1085,7 +1124,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     if (!mounted) return;
     await showModalBottomSheet<void>(
-      context: context,
+      context: _ui,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (c) => _SignSheet(
@@ -1125,10 +1164,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _showSendSheet() async {
     final choice = await showActionSheet<String>(
-      context,
+      _ui,
       (c) => [
         ListTile(
-          leading: const Icon(Icons.share),
+          leading: const Icon(Icons.ios_share),
           title: const Text('共有する（印を付けたまま送ります）'),
           subtitle: const Text('印はPDFの注釈として入るので、他のアプリでも見えます'),
           onTap: () => Navigator.pop(c, 'share'),
@@ -1201,7 +1240,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Future<void> _startOcr() async {
     if (widget.jobs.jobForDoc(doc.id) != null) return;
     final ok = await showDialog<bool>(
-      context: context,
+      context: _ui,
       builder: (c) => AlertDialog(
         title: const Text('文字化（OCR）'),
         content: const Text(
@@ -1246,15 +1285,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _showConvertSheet() async {
     final choice = await showActionSheet<String>(
-      context,
+      _ui,
       (c) => [
         ListTile(
-          leading: const Icon(Icons.text_snippet),
+          leading: const Icon(Icons.text_snippet_outlined),
           title: const Text('テキストにする'),
           onTap: () => Navigator.pop(c, 'text'),
         ),
         ListTile(
-          leading: const Icon(Icons.image),
+          leading: const Icon(Icons.image_outlined),
           title: const Text('画像にする（ページごと）'),
           onTap: () => Navigator.pop(c, 'images'),
         ),
@@ -1266,7 +1305,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             onTap: () => Navigator.pop(c, 'imagesAnn'),
           ),
         ListTile(
-          leading: const Icon(Icons.description),
+          leading: const Icon(Icons.description_outlined),
           title: const Text('Wordにする（簡易版）'),
           subtitle: const Text('表や段組は崩れることがあります'),
           onTap: () => Navigator.pop(c, 'word'),
@@ -1383,7 +1422,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (_texts.isEmpty) await _loadTexts();
     if (!mounted) return;
     await showModalBottomSheet<void>(
-      context: context,
+      context: _ui,
       isScrollControlled: true,
       builder: (c) => _SearchSheet(
         texts: _texts,
@@ -1397,7 +1436,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _showOutline() async {
     await showModalBottomSheet<void>(
-      context: context,
+      context: _ui,
       builder: (c) => StatefulBuilder(
         builder: (c, setSheetState) => OutlineSheet(
           bookmarks: [...doc.bookmarks]..sort(),
@@ -1419,7 +1458,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _showDocSwitcher() async {
     final target = await showModalBottomSheet<PdfDoc>(
-      context: context,
+      context: _ui,
       builder: (c) => SafeArea(
         child: ListView(
           shrinkWrap: true,
@@ -1428,7 +1467,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             // Office文書は別の画面で開くため、ここには出さない
             for (final d in store.recentDocs.where((d) => !d.isOffice))
               ListTile(
-                leading: const Icon(Icons.picture_as_pdf),
+                leading: const Icon(Icons.description_outlined),
                 title: Text(d.title),
                 selected: d.id == doc.id,
                 onTap: () => Navigator.pop(c, d),
@@ -1455,134 +1494,145 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // 「暗くする」は、この画面から出すシートや確認にも効かせる
+    return Theme(
+      data: doc.darkMode ? darkTheme : lightTheme,
+      child: Builder(builder: (c) {
+        _themed = c;
+        return _buildScreen(c);
+      }),
+    );
+  }
+
+  Widget _buildScreen(BuildContext context) {
     final job = widget.jobs.jobForDoc(doc.id);
     final editing = _annMode != null || _signature != null;
-    return PopScope(
-      // 書いている途中の「戻る」は、文書を閉じずに書くのをやめる
-      canPop: !editing,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        setState(() {
-          _annMode = null;
-          _signature = null;
-        });
-      },
-      child: Scaffold(
-      backgroundColor: doc.darkMode ? Colors.black : Colors.grey.shade200,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            // ページの上のタップはページが受ける。ここに届くのは余白だけ
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: _toggleBars,
-              excludeFromSemantics: true,
-              child: _buildBody(),
-            ),
-          ),
-          if (_showBars)
-            Positioned(top: 0, left: 0, right: 0, child: _buildTopBar()),
-          // UX-09：書くバーと署名の案内は、バーの表示状態と切り離して常設する
-          // （タップでバーが消えても、モードの出口は画面に残る）
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_annMode != null) _buildWriteBar(),
-                if (_signature != null) _buildSignatureBar(),
-                // 進み具合の帯は、操作バーを隠さないよう上に重ねず並べる
-                // UX-15：読み上げ中は、同じ場所に状態と「止める」を出す
-                if (_speaking)
-                  SpeakingBand(page: _speakingPage, onStop: _toggleReadAloud),
-                if (job != null) _buildJobBand(job),
-                if (_showBars)
-                  ReaderBottomBar(
-                    page: _page,
-                    pageCount: pageCount == 0 ? 1 : pageCount,
-                    onJump: _jumpTo,
-                    viewMode: doc.effectiveViewMode,
-                    dark: doc.darkMode,
-                    onCycleViewMode: _cycleViewMode,
-                    onToggleDark: () async {
-                      doc.darkMode = !doc.darkMode;
-                      await store.save();
-                      setState(() {});
-                    },
-                    onOpenTools: _showTools,
-                  ),
-              ],
-            ),
-          ),
-          // UX-03：バーを隠した状態でも、ページ番号だけは小さく残す（FLOW_v2 §2）
-          if (!_showBars && !_loading && _error == null)
-            Positioned(
-              bottom: 12.0 + (job != null ? 32 : 0) + (_speaking ? 50 : 0),
-              left: 0,
-              right: 0,
-              child: Center(
-                child: IgnorePointer(
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                        '${_page + 1} / ${pageCount == 0 ? 1 : pageCount}',
-                        style:
-                            const TextStyle(color: Colors.white, fontSize: 12)),
-                  ),
+    final inset = MediaQuery.paddingOf(context);
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: doc.darkMode
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
+      child: PopScope(
+        // 書いている途中の「戻る」は、文書を閉じずに書くのをやめる
+        canPop: !editing,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          setState(() {
+            _annMode = null;
+            _signature = null;
+          });
+        },
+        child: Scaffold(
+          body: Stack(
+            children: [
+              // 書く・置く間は、上下のバーに隠れる所がないよう紙を間に収める
+              Positioned.fill(
+                top: editing ? inset.top + 56 : 0,
+                bottom: editing
+                    ? inset.bottom + (_annMode != null ? 156 : 136)
+                    : 0,
+                // ページの上のタップはページが受ける。ここに届くのは余白だけ
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: _toggleBars,
+                  excludeFromSemantics: true,
+                  child: _buildBody(),
                 ),
               ),
-            ),
-        ],
-      ),
+              if (_showBars)
+                Positioned(top: 0, left: 0, right: 0, child: _buildTopBar()),
+              // UX-09：書くバーと署名の案内は、バーの表示状態と切り離して常設する
+              // （タップでバーが消えても、モードの出口は画面に残る）
+              Positioned(
+                bottom: 0,
+                left: 0,
+                right: 0,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // 進み具合と読み上げは、操作バーを隠さないよう上に並べる
+                    // UX-15：読み上げ中は、同じ場所に状態と「止める」を出す
+                    if (_speaking)
+                      SpeakingBand(
+                          page: _speakingPage, onStop: _toggleReadAloud),
+                    if (job != null) _buildJobBand(job),
+                    if (_annMode != null)
+                      _buildWriteBar()
+                    else if (_signature != null)
+                      _buildSignatureBar()
+                    else if (_showBars && !_loading && _error == null)
+                      ReaderBottomBar(
+                        page: _page,
+                        pageCount: pageCount == 0 ? 1 : pageCount,
+                        onJump: _jumpTo,
+                        onWrite: _showWriteBar,
+                        onSign: _showSignSheet,
+                        onPages: _openPageOps,
+                        onSend: _showSendSheet,
+                        onMore: _showTools,
+                      )
+                    // UX-03：バーを隠した状態でも、ページ番号だけは小さく残す
+                    else if (!_loading && _error == null)
+                      SafeArea(
+                        top: false,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: IgnorePointer(
+                            child: DeskLabel(
+                                '${_page + 1} / ${pageCount == 0 ? 1 : pageCount}'),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildJobBand(Job job) {
-    return Container(
-      color: Colors.black87,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Row(
-        children: [
-          Expanded(child: LinearProgressIndicator(value: job.progress)),
-          const SizedBox(width: 8),
-          Text('${job.label} ${(job.progress * 100).round()}%',
-              style: const TextStyle(color: Colors.white, fontSize: 12)),
-        ],
+    return _StatusBand(children: [
+      Expanded(
+        child: LinearProgressIndicator(
+          value: job.progress,
+          color: AppColors.paper,
+          backgroundColor: AppColors.sub,
+        ),
       ),
-    );
+      const SizedBox(width: 12),
+      Text('${job.label} ${(job.progress * 100).round()}%',
+          style: const TextStyle(color: AppColors.paper, fontSize: 14)),
+    ]);
   }
 
-  /// 署名を置く・動かす間のバー
+  /// 署名を置く・動かす間の下側。決める瞬間だけ朱を大きく使う
   Widget _buildSignatureBar() {
     final placed = _signature?.page != null;
-    return Material(
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+    return SafeArea(
+      top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(placed ? '指で動かせます。角で大きさを変えられます' : '署名を置く場所をタップしてください'),
-            ),
-            TextButton(
-              onPressed: () => setState(() => _signature = null),
-              child: const Text('やめる'),
-            ),
-            if (placed)
-              FilledButton(
-                onPressed: _confirmSignature,
-                child: const Text('確定'),
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          DeskLabel(placed ? '指で動かせます。角で大きさを変えられます' : '署名を置く場所をタップしてください'),
+          if (placed) ...[
+            const SizedBox(height: 12),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: SizedBox(
+                width: double.infinity,
+                child: CapsuleButton(
+                  label: 'ここにサインする',
+                  seal: true,
+                  height: 60,
+                  onPressed: _confirmSignature,
+                ),
               ),
+            ),
           ],
-        ),
+        ]),
       ),
     );
   }
@@ -1600,122 +1650,139 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Widget _buildTopBar() {
-    final bookmarked = doc.bookmarks.contains(_page);
+    final colors = Theme.of(_ui).colorScheme;
+    final editing = _annMode != null || _signature != null;
     return Material(
-      elevation: 4,
+      color: Theme.of(_ui).scaffoldBackgroundColor,
       child: SafeArea(
         bottom: false,
-        child: Row(
-          children: [
-            IconButton(
-              icon: const Icon(Icons.arrow_back),
-              tooltip: '戻る',
-              onPressed: () => Navigator.pop(context),
-            ),
-            Expanded(
-              child: InkWell(
-                onTap: _showDocSwitcher,
-                child: Text(doc.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 15, fontWeight: FontWeight.bold)),
+        child: SizedBox(
+          height: 56,
+          child: Row(
+            children: [
+              const SizedBox(width: 4),
+              IconButton(
+                icon: const Icon(Icons.arrow_back),
+                tooltip: '戻る',
+                // 書く・置く途中は、文書を閉じずにその操作だけをやめる
+                onPressed: () => Navigator.maybePop(context),
               ),
-            ),
-            IconButton(
-              icon: const Icon(Icons.list),
-              tooltip: '目次',
-              onPressed: _showOutline,
-            ),
-            IconButton(
-              icon: const Icon(Icons.search),
-              tooltip: '文書内検索',
-              onPressed: _showSearch,
-            ),
-            IconButton(
-              icon: Icon(_textMode ? Icons.picture_as_pdf : Icons.text_fields),
-              tooltip: _textMode ? '元の見た目に戻す' : 'テキスト表示',
-              onPressed: () => setState(() => _textMode = !_textMode),
-            ),
-            IconButton(
-              icon: Icon(bookmarked ? Icons.bookmark : Icons.bookmark_border),
-              tooltip: 'しおり',
-              onPressed: () async {
-                if (bookmarked) {
-                  doc.bookmarks = [...doc.bookmarks]..remove(_page);
-                } else {
-                  doc.bookmarks = [...doc.bookmarks, _page]..sort();
-                }
-                await store.save();
-                setState(() {});
-              },
-            ),
-          ],
+              Expanded(
+                child: InkWell(
+                  onTap: editing ? null : _showDocSwitcher,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: Row(children: [
+                      Flexible(
+                        child: Text(doc.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: colors.onSurface)),
+                      ),
+                      if (!editing)
+                        Icon(Icons.arrow_drop_down,
+                            color: colors.onSurfaceVariant),
+                    ]),
+                  ),
+                ),
+              ),
+              if (_signature != null)
+                TextButton(
+                  onPressed: () => setState(() => _signature = null),
+                  child: const Text('やめる'),
+                )
+              else if (!editing) ...[
+                IconButton(
+                  icon: const Icon(Icons.search),
+                  tooltip: '文書内検索',
+                  onPressed: _showSearch,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.more_vert),
+                  tooltip: '読み方',
+                  onPressed: _showReading,
+                ),
+              ],
+              const SizedBox(width: 4),
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _buildWriteBar() {
-    Widget chip(AnnKind kind, String label, IconData icon) {
-      final active = _annMode == kind;
-      return Padding(
-        padding: const EdgeInsets.only(right: 6),
-        child: ChoiceChip(
-          avatar: Icon(icon, size: 16),
-          label: Text(label),
-          selected: active,
-          onSelected: (_) => setState(() => _annMode = kind),
-        ),
-      );
-    }
-
+    Widget tool(AnnKind kind, String label, IconData icon) => InkBarButton(
+          icon: icon,
+          label: label,
+          selected: _annMode == kind,
+          onTap: () => setState(() => _annMode = kind),
+        );
+    Widget step(IconData icon, String tooltip, VoidCallback? onPressed) =>
+        IconButton(
+          icon: Icon(icon),
+          tooltip: tooltip,
+          color: AppColors.paper,
+          disabledColor: AppColors.paper.withValues(alpha: 0.38),
+          onPressed: onPressed,
+        );
+    final textButton = TextButton.styleFrom(
+      foregroundColor: AppColors.paper,
+      disabledForegroundColor: AppColors.paper.withValues(alpha: 0.38),
+    );
     // 幅の狭い端末でも「1つ戻す」と「終わる」が必ず見えるよう、
-    // 種類の選択（横にスクロール）と操作を2段に分ける
-    return Material(
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+    // 種類の選択と操作を2段に分ける
+    return SafeArea(
+      top: false,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Row(children: [
-                chip(AnnKind.highlight, 'ハイライト', Icons.highlight),
-                chip(AnnKind.underline, '下線', Icons.format_underlined),
-                chip(AnnKind.strikethrough, '取り消し線', Icons.strikethrough_s),
-                chip(AnnKind.note, 'メモ', Icons.note_add),
-                chip(AnnKind.stroke, '手書き', Icons.gesture),
-              ]),
-            ),
-            Row(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+        child: InkBar(
+          radius: 28,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                IconButton(
-                  icon: const Icon(Icons.chevron_left),
-                  tooltip: '前のページ',
-                  onPressed: _page > 0 ? () => _stepPage(-1) : null,
+                Row(children: [
+                  tool(AnnKind.highlight, 'マーカー', Icons.border_color_outlined),
+                  tool(AnnKind.underline, '下線', Icons.format_underlined),
+                  tool(AnnKind.strikethrough, '取り消し線', Icons.strikethrough_s),
+                  tool(AnnKind.note, 'メモ', Icons.sticky_note_2_outlined),
+                  tool(AnnKind.stroke, '手書き', Icons.gesture),
+                ]),
+                Row(
+                  children: [
+                    step(Icons.chevron_left, '前のページ',
+                        _page > 0 ? () => _stepPage(-1) : null),
+                    step(Icons.chevron_right, '次のページ',
+                        _page < pageCount - 1 ? () => _stepPage(1) : null),
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Row(children: [
+                          TextButton(
+                            style: textButton,
+                            onPressed:
+                                _writtenIds.isEmpty ? null : _undoLastMark,
+                            child: const Text('1つ戻す'),
+                          ),
+                          TextButton(
+                            style: textButton,
+                            onPressed: () => setState(() => _annMode = null),
+                            child: const Text('終わる'),
+                          ),
+                        ]),
+                      ),
+                    ),
+                  ],
                 ),
-                IconButton(
-                  icon: const Icon(Icons.chevron_right),
-                  tooltip: '次のページ',
-                  onPressed:
-                      _page < pageCount - 1 ? () => _stepPage(1) : null,
-                ),
-                const Spacer(),
-                TextButton(
-                  onPressed: _writtenIds.isEmpty ? null : _undoLastMark,
-                  child: const Text('1つ戻す'),
-                ),
-                TextButton(
-                  onPressed: () => setState(() => _annMode = null),
-                  child: const Text('終わる'),
-                ),
-                const SizedBox(width: 4),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -1823,6 +1890,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       onDrag: (s, e, size) => _handleAnnotateDrag(i, s, e, size),
       onStroke: (points, size) => _handleStroke(i, points, size),
       overlay: _signatureOverlayFor(i),
+      // 書く・置く間は紙の範囲が別に決まる。途中で動かさない
+      top: _annMode != null || _signature != null || doc.spreadMode
+          ? null
+          : MediaQuery.paddingOf(context).top + 60,
     );
   }
 
@@ -1904,7 +1975,10 @@ class _ContinuousScrollViewState extends State<_ContinuousScrollView> {
   }
 
   double _aspectOf(int i) => _aspects[i] ?? 0.7071; // 未確定時は A4 比
-  double _heightOf(int i) => _width / _aspectOf(i);
+  double _heightOf(int i) => _slotHeight(_aspectOf(i));
+  // 紙の高さ＋上下のすき間（_PageView の余白と同じ値）
+  double _slotHeight(double aspect) =>
+      (_width - _paperMargin.horizontal) / aspect + _paperMargin.vertical;
 
   double _offsetOf(int page) {
     var o = 0.0;
@@ -1957,7 +2031,7 @@ class _ContinuousScrollViewState extends State<_ContinuousScrollView> {
             final aspect = snap.data?.$2 ?? _aspectOf(i);
             return SizedBox(
               width: _width,
-              height: _width / aspect,
+              height: _slotHeight(aspect),
               child: _PageView(
                 key: ValueKey(
                     '${widget.pageKeyPrefix}_cont_${i}_${widget.version}'),
@@ -1982,6 +2056,32 @@ class _ContinuousScrollViewState extends State<_ContinuousScrollView> {
   }
 }
 
+/// 紙を置く高さ。余りがある時は上のバーのすぐ下へ寄せ、
+/// 下のページ番号と道具に重ねない。[top] が null なら真ん中
+class _PagePlace extends SingleChildLayoutDelegate {
+  const _PagePlace(this.top);
+
+  final double? top;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      constraints.loosen();
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final middle = (size.height - childSize.height) / 2;
+    final top = this.top;
+    return Offset((size.width - childSize.width) / 2,
+        top != null && top < middle ? top : middle);
+  }
+
+  @override
+  bool shouldRelayout(_PagePlace old) => old.top != top;
+}
+
+/// 紙のまわりに見せる机の幅
+const _paperMargin = EdgeInsets.symmetric(horizontal: 10, vertical: 6);
+
 /// 1ページ分の表示（レンダリング画像＋注釈オーバーレイ）
 class _PageView extends StatefulWidget {
   const _PageView({
@@ -1997,6 +2097,7 @@ class _PageView extends StatefulWidget {
     required this.onStroke,
     this.futureFactory,
     this.overlay,
+    this.top,
   });
 
   final PdfDocument pdf;
@@ -2013,6 +2114,7 @@ class _PageView extends StatefulWidget {
   final void Function(Offset start, Offset end, Size size) onDrag;
   final void Function(List<double> points, Size size) onStroke;
   final Widget? overlay; // ページの上に重ねるもの（配置中の署名）
+  final double? top; // 紙を寄せる高さ
 
   @override
   State<_PageView> createState() => _PageViewState();
@@ -2159,8 +2261,19 @@ class _PageViewState extends State<_PageView> {
             if (widget.overlay != null) Positioned.fill(child: widget.overlay!),
           ],
         );
-        final sized = Center(
-          child: AspectRatio(aspectRatio: aspect, child: content),
+        final sized = CustomSingleChildLayout(
+          delegate: _PagePlace(widget.top),
+          child: Padding(
+            padding: _paperMargin,
+            child: AspectRatio(
+              aspectRatio: aspect,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                    boxShadow: widget.dark ? null : paperShadow),
+                child: content,
+              ),
+            ),
+          ),
         );
         // 注釈モードではズームを止めて描画ジェスチャを優先する
         if (widget.annotating) return sized;
@@ -2346,7 +2459,6 @@ class _SignatureOverlayState extends State<_SignatureOverlay> {
   Widget build(BuildContext context) {
     final placement = widget.placement;
     final onChanged = widget.onChanged;
-    final color = Theme.of(context).colorScheme.primary;
     WidgetsBinding.instance
         .addPostFrameCallback((_) => _keepFromBackGesture());
     return LayoutBuilder(builder: (context, box) {
@@ -2354,10 +2466,15 @@ class _SignatureOverlayState extends State<_SignatureOverlay> {
       final r = placement.rectIn(size);
       final rect = Rect.fromLTWH(r.left * size.width, r.top * size.height,
           r.width * size.width, r.height * size.height);
-      // 角のつまみがページの外に出ると触れなくなるため、内側へ寄せる
-      final corner = Offset(
-          (rect.right - _handle / 2).clamp(0.0, size.width - _handle),
-          (rect.bottom - _handle / 2).clamp(0.0, size.height - _handle));
+      // 小さい署名では、つまみが本体を覆って動かせなくなるため右下だけにする
+      final corners = rect.width < _handle * 2.5
+          ? const [Alignment.bottomRight]
+          : const [
+              Alignment.topLeft,
+              Alignment.topRight,
+              Alignment.bottomLeft,
+              Alignment.bottomRight,
+            ];
       return Stack(children: [
         Positioned.fromRect(
           rect: rect,
@@ -2370,35 +2487,40 @@ class _SignatureOverlayState extends State<_SignatureOverlay> {
                     Offset(d.delta.dx / size.width, d.delta.dy / size.height))),
             child: Container(
               key: _bodyKey,
-              decoration: BoxDecoration(border: Border.all(color: color)),
+              decoration: BoxDecoration(
+                  border: Border.all(color: AppColors.seal, width: 1.5)),
               child: Image.memory(placement.png,
                   fit: BoxFit.fill, gaplessPlayback: true),
             ),
           ),
         ),
-        Positioned(
-          left: corner.dx,
-          top: corner.dy,
-          width: _handle,
-          height: _handle,
-          child: GestureDetector(
-            key: const ValueKey('signature_handle'),
-            behavior: HitTestBehavior.opaque,
-            onPanUpdate: (d) => onChanged((now) => now.scaled(
-                now.rectIn(size).width + 2 * d.delta.dx / size.width)),
-            child: Center(
-              child: Container(
-                width: 20,
-                height: 20,
-                decoration: BoxDecoration(
-                  color: color,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 2),
+        for (final c in corners)
+          Positioned(
+            // 角のつまみがページの外に出ると触れなくなるため、内側へ寄せる
+            left: (c.withinRect(rect).dx - _handle / 2)
+                .clamp(0.0, size.width - _handle),
+            top: (c.withinRect(rect).dy - _handle / 2)
+                .clamp(0.0, size.height - _handle),
+            width: _handle,
+            height: _handle,
+            child: GestureDetector(
+              key: c == Alignment.bottomRight
+                  ? const ValueKey('signature_handle')
+                  : ValueKey('signature_handle_$c'),
+              behavior: HitTestBehavior.opaque,
+              onPanUpdate: (d) => onChanged((now) => now.scaled(
+                  now.rectIn(size).width +
+                      2 * c.x * d.delta.dx / size.width)),
+              child: Center(
+                child: Container(
+                  width: 18,
+                  height: 18,
+                  decoration: const BoxDecoration(
+                      color: AppColors.seal, shape: BoxShape.circle),
                 ),
               ),
             ),
           ),
-        ),
       ]);
     });
   }
@@ -2503,7 +2625,7 @@ class _SignSheetState extends State<_SignSheet> {
               // 中身が少ない時も、シートの幅を変えない
               const SizedBox(width: double.infinity),
               const Text('フォームと署名',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               if (widget.onUndo != null)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -2512,10 +2634,12 @@ class _SignSheetState extends State<_SignSheet> {
                   onTap: widget.onUndo,
                 ),
               if (widget.fields.any((f) => !f.isText))
-                const Padding(
-                  padding: EdgeInsets.only(top: 8),
-                  child: Text('一部のフォームは入力できない形式です（チェックボックス等）。',
-                      style: TextStyle(color: Colors.orange)),
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text('チェックボックスなど、一部の欄には入力できません。',
+                      style: TextStyle(
+                          color:
+                              Theme.of(context).colorScheme.onSurfaceVariant)),
                 ),
               if (_ctrls.isNotEmpty) ...[
                 const SizedBox(height: 8),
@@ -2551,9 +2675,8 @@ class _SignSheetState extends State<_SignSheet> {
                 Container(
                   height: 140,
                   decoration: BoxDecoration(
-                    border: Border.all(color: Colors.grey),
-                    borderRadius: BorderRadius.circular(8),
-                    color: Colors.white,
+                    border: Border.all(color: AppColors.sub),
+                    color: AppColors.paper,
                   ),
                   child: RepaintBoundary(
                     key: _padKey,
@@ -2629,8 +2752,6 @@ class _SignSheetState extends State<_SignSheet> {
                     ),
                   ],
                 ),
-                const Text('署名の画像は、そのままの形で貼られます。',
-                    style: TextStyle(fontSize: 12, color: Colors.grey)),
               ] else ...[
                 Wrap(
                   spacing: 8,
@@ -2649,9 +2770,8 @@ class _SignSheetState extends State<_SignSheet> {
                               width: 120,
                               height: 64,
                               decoration: BoxDecoration(
-                                border: Border.all(color: Colors.grey),
-                                borderRadius: BorderRadius.circular(8),
-                                color: Colors.white,
+                                border: Border.all(color: AppColors.sub),
+                                color: AppColors.paper,
                               ),
                               child: Image.file(f, fit: BoxFit.contain),
                             ),
@@ -2661,8 +2781,7 @@ class _SignSheetState extends State<_SignSheet> {
                               await widget.onDeleteSaved?.call(f);
                               setState(() => _saved.remove(f));
                             },
-                            child: const Text('消す',
-                                style: TextStyle(fontSize: 12)),
+                            child: const Text('消す'),
                           ),
                         ],
                       ),
@@ -2674,9 +2793,7 @@ class _SignSheetState extends State<_SignSheet> {
                   value: _saveSignature,
                   onChanged: (v) =>
                       setState(() => _saveSignature = v ?? true),
-                  title: const Text('この署名を保存して次回も使う',
-                      style: TextStyle(fontSize: 13)),
-                  dense: true,
+                  title: const Text('次も使えるように保存する'),
                   contentPadding: EdgeInsets.zero,
                 ),
             ],
@@ -2741,7 +2858,7 @@ class OutlineSheet extends StatelessWidget {
             if (bookmarks.isNotEmpty) ...[
               const ListTile(
                 title: Text('しおり',
-                    style: TextStyle(fontWeight: FontWeight.bold)),
+                    style: TextStyle(fontWeight: FontWeight.w700)),
                 dense: true,
               ),
               for (final b in bookmarks)
@@ -2761,7 +2878,7 @@ class OutlineSheet extends StatelessWidget {
             if (outline.isNotEmpty) ...[
               const ListTile(
                 title: Text('目次',
-                    style: TextStyle(fontWeight: FontWeight.bold)),
+                    style: TextStyle(fontWeight: FontWeight.w700)),
                 dense: true,
               ),
               for (final o in outline)
@@ -2814,8 +2931,12 @@ class TextPageView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      color: dark ? Colors.black : Colors.white,
-      padding: const EdgeInsets.fromLTRB(20, 88, 20, 80),
+      color: dark ? AppColors.deskDark : AppColors.paper,
+      padding: EdgeInsets.fromLTRB(
+          20,
+          MediaQuery.paddingOf(context).top + 64,
+          20,
+          MediaQuery.paddingOf(context).bottom + 168),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2823,13 +2944,13 @@ class TextPageView extends StatelessWidget {
             children: [
               TextButton.icon(
                 onPressed: onExit,
-                icon: const Icon(Icons.picture_as_pdf, size: 18),
+                icon: const Icon(Icons.description_outlined, size: 20),
                 label: const Text('元の見た目に戻す'),
               ),
               TextButton.icon(
                 onPressed: onReadAloud,
                 icon: Icon(
-                    speaking ? Icons.stop : Icons.record_voice_over,
+                    speaking ? Icons.stop : Icons.volume_up_outlined,
                     size: 18),
                 label: Text(speaking ? '読み上げを止める' : '読み上げで聞く'),
               ),
@@ -2855,7 +2976,7 @@ class TextPageView extends StatelessWidget {
                             const SizedBox(height: 8),
                             FilledButton.icon(
                               onPressed: onOcr,
-                              icon: const Icon(Icons.document_scanner),
+                              icon: const Icon(Icons.text_fields),
                               label: const Text('文字化する'),
                             ),
                           ]),
@@ -2863,9 +2984,9 @@ class TextPageView extends StatelessWidget {
                   : SingleChildScrollView(
                       child: SelectableText(text,
                           style: TextStyle(
-                              fontSize: 17,
+                              fontSize: 16,
                               height: 1.7,
-                              color: dark ? Colors.white : Colors.black87)),
+                              color: dark ? AppColors.textDark : AppColors.ink)),
                     ),
             ),
           ),
@@ -2884,22 +3005,41 @@ class SpeakingBand extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      color: Colors.black87,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-      child: Row(
-        children: [
-          const Icon(Icons.record_voice_over, color: Colors.white, size: 18),
-          const SizedBox(width: 8),
-          Text('読み上げ中（${page + 1}ページ）',
-              style: const TextStyle(color: Colors.white, fontSize: 12)),
-          const Spacer(),
-          TextButton(
-            onPressed: onStop,
-            child: const Text('止める',
-                style: TextStyle(color: Colors.white, fontSize: 12)),
+    return _StatusBand(children: [
+      const Icon(Icons.volume_up_outlined, color: AppColors.paper, size: 20),
+      const SizedBox(width: 8),
+      Expanded(
+        child: Text('読み上げ中（${page + 1}ページ）',
+            style: const TextStyle(color: AppColors.paper, fontSize: 14)),
+      ),
+      TextButton(
+        style: TextButton.styleFrom(foregroundColor: AppColors.paper),
+        onPressed: onStop,
+        child: const Text('止める'),
+      ),
+    ]);
+  }
+}
+
+/// 進み具合・読み上げの帯。道具バーと同じ墨色で、その上に並べる
+class _StatusBand extends StatelessWidget {
+  const _StatusBand({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+      child: InkBar(
+        radius: 24,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.only(left: 20, right: 16),
+            child: Row(children: children),
           ),
-        ],
+        ),
       ),
     );
   }

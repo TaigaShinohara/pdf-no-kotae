@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'desk_parts.dart';
+
 /// 下から出す選択肢のシート。
 /// 小さい画面や横向きでも、最後の項目まで必ずスクロールで届く。
 Future<T?> showActionSheet<T>(
@@ -15,183 +17,151 @@ Future<T?> showActionSheet<T>(
       ),
     );
 
-/// ツールシートの操作コールバック群
-class ToolActions {
-  const ToolActions({
-    required this.onWrite,
-    required this.onSign,
-    required this.onPages,
-    required this.onSend,
+/// 「その他」の道具：毎回は使わないものだけを置く。
+/// よく使う4つ（書く・署名・ページ・送る）は ReaderBottomBar に出ている
+class ToolSheet extends StatelessWidget {
+  const ToolSheet({
+    super.key,
     required this.onOcr,
     required this.onConvert,
-    required this.onImageToPdf,
-    required this.onReadAloud,
-    required this.onToggleKeepAwake,
-    required this.onSecurity,
     required this.onCompress,
-    required this.onToggleSpread,
+    required this.onSecurity,
     required this.onScan,
-    this.keepAwake = false,
-    this.spreadMode = false,
+    required this.onImageToPdf,
   });
 
-  final VoidCallback onWrite;
-  final VoidCallback onSign;
-  final VoidCallback onPages;
-  final VoidCallback onSend;
   final VoidCallback onOcr;
   final VoidCallback onConvert;
-  final VoidCallback onImageToPdf;
-  final VoidCallback onReadAloud;
-  final VoidCallback onToggleKeepAwake;
-  final VoidCallback onSecurity;
   final VoidCallback onCompress;
-  final VoidCallback onToggleSpread;
+  final VoidCallback onSecurity;
   final VoidCallback onScan;
-  final bool keepAwake;
-  final bool spreadMode;
-}
-
-/// ツールシート：1段目＝頻出4種（書く／署名／ページ／送る）、2段目＝その他の道具
-class ToolSheet extends StatelessWidget {
-  const ToolSheet({super.key, required this.actions});
-
-  final ToolActions actions;
+  final VoidCallback onImageToPdf;
 
   @override
   Widget build(BuildContext context) {
-    Widget tile(IconData icon, String label, VoidCallback onTap,
-        {bool active = false}) {
-      return InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 4),
-          decoration: BoxDecoration(
-            color: active
-                ? Theme.of(context).colorScheme.primaryContainer
-                : Theme.of(context).colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 26),
-              const SizedBox(height: 6),
-              Text(label,
-                  style: const TextStyle(fontSize: 13),
-                  textAlign: TextAlign.center),
-            ],
-          ),
-        ),
-      );
-    }
-
-    // 2段目の端数行用：幅いっぱいの横長タイル（UX-10：1つだけ浮いて見えない形）
-    Widget wideTile(IconData icon, String label, VoidCallback onTap,
-        {bool active = false}) {
-      return InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-          decoration: BoxDecoration(
-            color: active
-                ? Theme.of(context).colorScheme.primaryContainer
-                : Theme.of(context).colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 22),
-              const SizedBox(width: 8),
-              Text(label, style: const TextStyle(fontSize: 13)),
-              if (active) ...[
-                const SizedBox(width: 8),
-                const Text('ON',
-                    style:
-                        TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-              ],
-            ],
-          ),
-        ),
-      );
-    }
-
+    Widget item(IconData icon, String title, String? note, VoidCallback onTap) =>
+        ListTile(
+          leading: Icon(icon),
+          title: Text(title),
+          subtitle: note == null ? null : Text(note),
+          onTap: onTap,
+        );
     return SafeArea(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          item(Icons.text_fields, '文字化', '画像の文字を、探したり写したりできるようにします', onOcr),
+          item(Icons.swap_horiz, '変換', 'Word・テキスト・画像にします', onConvert),
+          item(Icons.compress, '圧縮', null, onCompress),
+          item(Icons.lock_outline, 'パスワード', null, onSecurity),
+          const Divider(),
+          item(Icons.document_scanner_outlined, 'スキャン', '紙から新しいPDFを作ります',
+              onScan),
+          item(Icons.image_outlined, '画像→PDF', '画像から新しいPDFを作ります',
+              onImageToPdf),
+        ]),
+      ),
+    );
+  }
+}
+
+/// 読み方のシート：見え方の切り替えと、文書の中の移動
+class ReadingSheet extends StatelessWidget {
+  const ReadingSheet({
+    super.key,
+    required this.viewMode,
+    required this.spread,
+    required this.dark,
+    required this.keepAwake,
+    required this.textMode,
+    required this.bookmarked,
+    required this.speaking,
+    required this.onViewMode,
+    required this.onSpread,
+    required this.onDark,
+    required this.onKeepAwake,
+    required this.onTextMode,
+    required this.onBookmark,
+    required this.onOutline,
+    required this.onReadAloud,
+  });
+
+  final int viewMode; // 0=横めくり 1=縦めくり 2=連続
+  final bool spread;
+  final bool dark;
+  final bool keepAwake;
+  final bool textMode;
+  final bool bookmarked;
+  final bool speaking;
+  final ValueChanged<int> onViewMode;
+  final ValueChanged<bool> onSpread;
+  final ValueChanged<bool> onDark;
+  final ValueChanged<bool> onKeepAwake;
+  final VoidCallback onTextMode;
+  final VoidCallback onBookmark;
+  final VoidCallback onOutline;
+  final VoidCallback onReadAloud;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(vertical: 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('道具',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                    child: tile(Icons.edit, '書く', actions.onWrite)),
-                const SizedBox(width: 8),
-                Expanded(
-                    child:
-                        tile(Icons.draw, '署名', actions.onSign)),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: tile(
-                        Icons.auto_stories, 'ページ', actions.onPages)),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: tile(Icons.send, '送る', actions.onSend)),
-              ],
+            ListTile(
+              leading: Icon(bookmarked ? Icons.bookmark : Icons.bookmark_border),
+              title: Text(bookmarked ? 'しおりを外す' : 'しおりを付ける'),
+              onTap: onBookmark,
             ),
-            const SizedBox(height: 16),
-            const Text('その他の道具',
-                style: TextStyle(fontSize: 13, color: Colors.grey)),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                    child: tile(Icons.document_scanner, '文字化',
-                        actions.onOcr)),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: tile(
-                        Icons.swap_horiz, '変換', actions.onConvert)),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: tile(Icons.image, '画像→PDF',
-                        actions.onImageToPdf)),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: tile(
-                        Icons.record_voice_over, '読み上げ', actions.onReadAloud)),
-              ],
+            ListTile(
+              leading: const Icon(Icons.list),
+              title: const Text('目次としおり'),
+              onTap: onOutline,
             ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                    child: tile(Icons.menu_book, '見開き', actions.onToggleSpread,
-                        active: actions.spreadMode)),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: tile(
-                        Icons.lock, 'パスワード', actions.onSecurity)),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: tile(
-                        Icons.compress, '圧縮', actions.onCompress)),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: tile(
-                        Icons.document_scanner, 'スキャン', actions.onScan)),
-              ],
+            ListTile(
+              leading: Icon(textMode
+                  ? Icons.description_outlined
+                  : Icons.notes),
+              title: Text(textMode ? '元の見た目に戻す' : '文字だけで読む'),
+              onTap: onTextMode,
             ),
-            const SizedBox(height: 8),
-            wideTile(Icons.lightbulb, '画面常時ON', actions.onToggleKeepAwake,
-                active: actions.keepAwake),
+            ListTile(
+              leading: Icon(speaking ? Icons.stop : Icons.volume_up_outlined),
+              title: Text(speaking ? '読み上げを止める' : '読み上げ'),
+              onTap: onReadAloud,
+            ),
+            const Divider(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Wrap(spacing: 8, runSpacing: 4, children: [
+                for (final (i, label)
+                    in const ['横めくり', '縦めくり', '連続'].indexed)
+                  ChoiceChip(
+                    label: Text(label),
+                    selected: viewMode == i,
+                    onSelected: (_) => onViewMode(i),
+                  ),
+              ]),
+            ),
+            SwitchListTile(
+              title: const Text('見開き'),
+              value: spread && viewMode != 2,
+              // 連続表示では2ページを並べない
+              onChanged: viewMode == 2 ? null : onSpread,
+            ),
+            SwitchListTile(
+              title: const Text('暗くする'),
+              value: dark,
+              onChanged: onDark,
+            ),
+            SwitchListTile(
+              title: const Text('画面を消さない'),
+              value: keepAwake,
+              onChanged: onKeepAwake,
+            ),
           ],
         ),
       ),
@@ -199,80 +169,100 @@ class ToolSheet extends StatelessWidget {
   }
 }
 
-/// 読む画面の下バー（スライダー＋表示切替＋道具）
-/// 表示モードは 0=ページめくり 1=縦ページ送り 2=連続スクロール を順に切り替える。
-class ReaderBottomBar extends StatelessWidget {
+/// 読む画面の下：ページ番号と、よく使う道具
+class ReaderBottomBar extends StatefulWidget {
   const ReaderBottomBar({
     super.key,
     required this.page,
     required this.pageCount,
     required this.onJump,
-    required this.onCycleViewMode,
-    required this.onToggleDark,
-    required this.onOpenTools,
-    this.viewMode = 0,
-    this.dark = false,
+    required this.onWrite,
+    required this.onSign,
+    required this.onPages,
+    required this.onSend,
+    required this.onMore,
   });
 
   final int page; // 0-based
   final int pageCount;
   final ValueChanged<int> onJump;
-  final VoidCallback onCycleViewMode;
-  final VoidCallback onToggleDark;
-  final VoidCallback onOpenTools;
-  final int viewMode;
-  final bool dark;
+  final VoidCallback onWrite;
+  final VoidCallback onSign;
+  final VoidCallback onPages;
+  final VoidCallback onSend;
+  final VoidCallback onMore;
+
+  @override
+  State<ReaderBottomBar> createState() => _ReaderBottomBarState();
+}
+
+class _ReaderBottomBarState extends State<ReaderBottomBar> {
+  bool _jumping = false; // ページ番号を触って、スライダーを出しているか
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      elevation: 8,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Row(
-            children: [
-              Text('${page + 1} / $pageCount',
-                  style: const TextStyle(fontSize: 13)),
-              Expanded(
+    final count = widget.pageCount;
+    final canJump = count > 1;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (_jumping && canJump)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Material(
+                color: Theme.of(context).scaffoldBackgroundColor,
+                shape: const StadiumBorder(),
                 child: Slider(
-                  value: pageCount == 0
-                      ? 0
-                      : page.toDouble().clamp(0, (pageCount - 1).toDouble()),
-                  min: 0,
-                  max: pageCount <= 1 ? 1.0 : (pageCount - 1).toDouble(),
-                  onChanged: pageCount <= 1
-                      ? null
-                      : (v) => onJump(v.round()),
+                  value: widget.page.toDouble().clamp(0, count - 1),
+                  max: count - 1,
+                  semanticFormatterCallback: (v) => '${v.round() + 1}ページ',
+                  onChanged: (v) {
+                    if (v.round() != widget.page) widget.onJump(v.round());
+                  },
                 ),
               ),
-              IconButton(
-                icon: Icon(switch (viewMode) {
-                  0 => Icons.view_agenda,
-                  1 => Icons.view_stream,
-                  _ => Icons.menu_book,
-                }),
-                tooltip: switch (viewMode) {
-                  0 => '縦ページ送りにする',
-                  1 => '連続スクロールにする',
-                  _ => 'ページめくりにする',
-                },
-                onPressed: onCycleViewMode,
-              ),
-              IconButton(
-                icon: Icon(dark ? Icons.light_mode : Icons.dark_mode),
-                tooltip: 'ダーク表示',
-                onPressed: onToggleDark,
-              ),
-              FilledButton.icon(
-                onPressed: onOpenTools,
-                icon: const Icon(Icons.build, size: 18),
-                label: const Text('道具'),
-              ),
-            ],
+            ),
+          Semantics(
+            button: canJump,
+            hint: canJump ? 'ページを移る' : null,
+            child: DeskLabel(
+              '${widget.page + 1} / $count',
+              icon: !canJump
+                  ? null
+                  : _jumping
+                      ? Icons.expand_more
+                      : Icons.expand_less,
+              onTap:
+                  canJump ? () => setState(() => _jumping = !_jumping) : null,
+            ),
           ),
-        ),
+          const SizedBox(height: 8),
+          InkBar(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(children: [
+                InkBarButton(
+                    icon: Icons.edit_outlined,
+                    label: '書く',
+                    onTap: widget.onWrite),
+                InkBarButton(
+                    icon: Icons.draw_outlined,
+                    label: '署名',
+                    onTap: widget.onSign),
+                InkBarButton(
+                    icon: Icons.file_copy_outlined,
+                    label: 'ページ',
+                    onTap: widget.onPages),
+                InkBarButton(
+                    icon: Icons.ios_share, label: '送る', onTap: widget.onSend),
+                InkBarButton(
+                    icon: Icons.tune, label: 'その他', onTap: widget.onMore),
+              ]),
+            ),
+          ),
+        ]),
       ),
     );
   }

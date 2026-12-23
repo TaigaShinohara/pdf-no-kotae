@@ -12,6 +12,7 @@ import 'pdf_ops.dart';
 import 'reader.dart';
 import 'services.dart';
 import 'shelf.dart';
+import 'theme.dart';
 
 void main() {
   runApp(const PdfNoKotaeApp());
@@ -24,10 +25,7 @@ class PdfNoKotaeApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'PDFのこたえ',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFC2185B)),
-        useMaterial3: true,
-      ),
+      theme: lightTheme,
       home: const HomeShell(),
     );
   }

@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'core.dart';
 
 /// アプリの表示バージョン（pubspec.yaml の version と揃える）
-const String appVersionLabel = '1.7.1';
+const String appVersionLabel = '1.8.0';
 
 /// プライバシーポリシーの全文（C-3）。
 /// 正本は docs/PRIVACY_POLICY.md と同じ文面を保つこと。
@@ -50,14 +50,13 @@ class AboutScreen extends StatelessWidget {
       body: ListView(
         children: [
           const ListTile(
-            leading: Icon(Icons.picture_as_pdf, color: Color(0xFFC2185B)),
             title: Text('PDFのこたえ',
-                style: TextStyle(fontWeight: FontWeight.bold)),
+                style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
             subtitle: Text('バージョン $appVersionLabel'),
           ),
           const Divider(height: 1),
           ListTile(
-            leading: const Icon(Icons.folder_open),
+            leading: const Icon(Icons.folder_outlined),
             title: const Text('データの置き場所'),
             subtitle: Text(
                 '開いたPDFは、この端末のアプリ専用の場所にコピーして保存します。\n'
@@ -80,7 +79,7 @@ class AboutScreen extends StatelessWidget {
             leading: Icon(Icons.help_outline),
             title: Text('使い方'),
             subtitle: Text('・本棚の文書をタップすると、続きから読めます\n'
-                '・読む画面をタップすると道具が出ます（書く／署名／ページ／送る）\n'
+                '・読む画面をタップすると、道具が出たり隠れたりします\n'
                 '・文書を長押しすると、名前変更・フォルダ・保存・削除ができます\n'
                 '・他のアプリからPDFを共有すると、本棚に追加されます'),
           ),
@@ -112,7 +111,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
       body: const SingleChildScrollView(
         padding: EdgeInsets.all(16),
         child: SelectableText(privacyPolicyText,
-            style: TextStyle(fontSize: 14, height: 1.7)),
+            style: TextStyle(fontSize: 16, height: 1.7)),
       ),
     );
   }

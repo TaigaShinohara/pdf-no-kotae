@@ -7,6 +7,7 @@ import 'core.dart';
 import 'office.dart';
 import 'pdf_ops.dart';
 import 'services.dart';
+import 'theme.dart';
 
 /// Office 文書の簡易ビューア（v1.7.0、読み専用）。
 ///
@@ -154,7 +155,7 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
             }),
           ),
           IconButton(
-            icon: const Icon(Icons.share),
+            icon: const Icon(Icons.ios_share),
             tooltip: '共有する',
             onPressed: () => Share.shareXFiles(
                 [XFile(widget.store.filePathOf(doc))],
@@ -172,18 +173,20 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
           // 簡易表示であることを最初から示す（偽らない）
           Container(
             width: double.infinity,
-            color: Theme.of(context).colorScheme.secondaryContainer,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Text(
               '簡易表示です（${doc.kindLabel}）。元のレイアウト・色・フォントは再現されません。',
-              style: const TextStyle(fontSize: 12),
+              style: const TextStyle(fontSize: 12, color: AppColors.sub),
             ),
           ),
           if (_converting)
             const LinearProgressIndicator()
           else
             const SizedBox(height: 4),
-          Expanded(child: _body()),
+          // 中身は紙の上に置く
+          Expanded(
+            child: Material(color: AppColors.paper, child: _body()),
+          ),
         ],
       ),
       bottomNavigationBar: _content is PptxContent ? _slideBar() : null,
@@ -232,10 +235,10 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
 
   Widget _paragraph(OfficeBlock b) {
     final base = switch (b.headingLevel) {
-      1 => const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-      2 => const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-      3 => const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-      _ => const TextStyle(fontSize: 15, height: 1.6),
+      1 => const TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
+      2 => const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+      3 => const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+      _ => const TextStyle(fontSize: 16, height: 1.6),
     };
     if (b.text.trim().isEmpty) return const SizedBox(height: 8);
     return Padding(
@@ -267,7 +270,7 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
   /// 検索語をハイライトしながら run を Span にする
   List<TextSpan> _runSpans(OfficeRun run, TextStyle base) {
     final style = base.copyWith(
-      fontWeight: run.bold ? FontWeight.bold : base.fontWeight,
+      fontWeight: run.bold ? FontWeight.w700 : base.fontWeight,
       fontStyle: run.italic ? FontStyle.italic : base.fontStyle,
     );
     final q = _query.trim().toLowerCase();
@@ -303,12 +306,12 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
         scrollDirection: Axis.horizontal,
         child: Table(
           defaultColumnWidth: const IntrinsicColumnWidth(),
-          border: TableBorder.all(color: Colors.grey.shade400),
+          border: TableBorder.all(color: AppColors.line),
           children: [
             for (var ri = 0; ri < rows.length; ri++)
               TableRow(
                 decoration: ri == 0
-                    ? BoxDecoration(color: Colors.grey.shade200)
+                    ? BoxDecoration(color: AppColors.desk)
                     : null,
                 children: [
                   for (var ci = 0; ci < cols; ci++)
@@ -318,9 +321,9 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
                       child: _highlightedText(
                         ci < rows[ri].length ? rows[ri][ci] : '',
                         TextStyle(
-                          fontSize: 13,
+                          fontSize: 14,
                           fontWeight:
-                              ri == 0 ? FontWeight.bold : FontWeight.normal,
+                              ri == 0 ? FontWeight.w700 : FontWeight.normal,
                         ),
                       ),
                     ),
@@ -398,13 +401,13 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
           if (slide.title.isNotEmpty)
             _highlightedText(
                 slide.title,
-                const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+                const TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
           const SizedBox(height: 12),
           for (final line in slide.lines)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: _highlightedText(
-                  line, const TextStyle(fontSize: 15, height: 1.6)),
+                  line, const TextStyle(fontSize: 16, height: 1.6)),
             ),
           for (final img in slide.images)
             Padding(
@@ -444,7 +447,7 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: Text('大きい表のため、先頭の一部だけを表示しています',
-                style: TextStyle(fontSize: 12, color: Colors.grey)),
+                style: TextStyle(fontSize: 12, color: AppColors.sub)),
           ),
         Expanded(
           child: SingleChildScrollView(

@@ -118,9 +118,6 @@ class _DeviceScanScreenState extends State<DeviceScanScreen> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.find_in_page,
-                            size: 48, color: Colors.grey),
-                        const SizedBox(height: 12),
                         const Text(
                           '端末の中にあるPDFを探します。\n'
                           'まず、探すフォルダを選んでください（例：ダウンロード）。\n'
@@ -130,7 +127,7 @@ class _DeviceScanScreenState extends State<DeviceScanScreen> {
                         const SizedBox(height: 16),
                         FilledButton.icon(
                           onPressed: _pickFolder,
-                          icon: const Icon(Icons.folder_open),
+                          icon: const Icon(Icons.folder_outlined),
                           label: const Text('フォルダを選ぶ'),
                         ),
                       ],
@@ -140,7 +137,7 @@ class _DeviceScanScreenState extends State<DeviceScanScreen> {
               : Column(
                   children: [
                     ListTile(
-                      leading: const Icon(Icons.folder),
+                      leading: const Icon(Icons.folder_outlined),
                       title: Text(_folderName!),
                       subtitle: Text('${_found.length}件のPDFが見つかりました'),
                       trailing: TextButton(

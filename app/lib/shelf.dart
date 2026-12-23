@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -9,11 +8,13 @@ import 'package:share_plus/share_plus.dart';
 
 import 'about.dart';
 import 'core.dart';
+import 'desk_parts.dart';
 import 'device_scan.dart';
 import 'doc_convert.dart';
 import 'office.dart';
 import 'pdf_ops.dart';
 import 'services.dart';
+import 'theme.dart';
 import 'tool_sheet.dart';
 
 final _thumbCache = <String, Future<List<int>?>>{};
@@ -104,7 +105,8 @@ class _ShelfScreenState extends State<ShelfScreen> {
     // （同じ題名・ページ数・進捗が上下で二重に出るのを防ぐ）。
     // 検索中と選択モード（結合の対象に選べる必要がある）では全件出す。
     final cont = store.continueDoc;
-    if (cont != null && _query.isEmpty && !_selectMode) {
+    // フォルダとお気に入りは、件数と中身が合うよう省かない。
+    if (_tab == 0 && cont != null && !_searching && !_selectMode) {
       docs = docs.where((d) => d.id != cont.id).toList();
     }
     return docs;
@@ -208,22 +210,22 @@ class _ShelfScreenState extends State<ShelfScreen> {
   /// v1.4.0 入り口「サインして返したい」：書類を選ぶ→署名→送る、の直行導線。
   /// 既存の署名・送信機能へつなぐだけで、導線そのものは置き換えない
   Future<void> _startSignFlow() async {
-    final recent = store.recentDocs.take(5).toList();
+    final recent = store.recentDocs.where((d) => !d.isOffice).take(5).toList();
     final choice = await showActionSheet<String>(
       context,
       (c) => [
         const ListTile(
           title: Text('サインして返したい書類は？',
-              style: TextStyle(fontWeight: FontWeight.bold)),
+              style: TextStyle(fontWeight: FontWeight.w700)),
         ),
         ListTile(
-          leading: const Icon(Icons.folder_open),
+          leading: const Icon(Icons.folder_outlined),
           title: const Text('ファイルから選ぶ'),
           onTap: () => Navigator.pop(c, 'file'),
         ),
         for (final d in recent)
           ListTile(
-            leading: const Icon(Icons.picture_as_pdf),
+            leading: const Icon(Icons.description_outlined),
             title: Text(d.title,
                 maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle:
@@ -271,49 +273,49 @@ class _ShelfScreenState extends State<ShelfScreen> {
       context,
       (c) => [
         ListTile(
-          leading: const Icon(Icons.picture_as_pdf),
-          title: const Text('PDFを開く'),
+          leading: const Icon(Icons.library_add_outlined),
+          title: const Text('PDFをまとめて入れる'),
           onTap: () => Navigator.pop(c, 'pdf'),
         ),
         ListTile(
-          leading: const Icon(Icons.find_in_page),
+          leading: const Icon(Icons.find_in_page_outlined),
           title: const Text('端末から探す'),
-          subtitle: const Text('フォルダの中のPDFを一覧して取り込みます'),
+          subtitle: const Text('フォルダの中のPDFを一覧します'),
           onTap: () => Navigator.pop(c, 'device'),
         ),
         ListTile(
-          leading: const Icon(Icons.description),
-          title: const Text('Word／Excel／PowerPointを開く（簡易表示）'),
-          subtitle: const Text('元のレイアウトは再現されません。読むだけならそのまま開けます'),
+          leading: const Icon(Icons.description_outlined),
+          title: const Text('Word・Excel・PowerPointを入れる'),
+          subtitle: const Text('簡易表示です。元のレイアウトは再現されません'),
           onTap: () => Navigator.pop(c, 'office'),
         ),
         ListTile(
-          leading: const Icon(Icons.document_scanner),
-          title: const Text('スキャンしてPDFを作る'),
-          subtitle: const Text('紙をカメラで撮ってPDFにします'),
-          onTap: () => Navigator.pop(c, 'scan'),
-        ),
-        ListTile(
-          leading: const Icon(Icons.image),
+          leading: const Icon(Icons.image_outlined),
           title: const Text('画像からPDFを作る'),
           onTap: () => Navigator.pop(c, 'images'),
         ),
         ListTile(
-          leading: const Icon(Icons.description),
+          leading: const Icon(Icons.article_outlined),
           title: const Text('WordからPDFを作る'),
           subtitle: const Text('簡易変換です。表や段組は再現されません'),
           onTap: () => Navigator.pop(c, 'docx'),
         ),
         ListTile(
-          leading: const Icon(Icons.text_snippet),
+          leading: const Icon(Icons.text_snippet_outlined),
           title: const Text('テキストからPDFを作る'),
           onTap: () => Navigator.pop(c, 'text'),
         ),
         ListTile(
-          leading: const Icon(Icons.note_add),
+          leading: const Icon(Icons.note_add_outlined),
           title: const Text('白紙のPDFを作る'),
           subtitle: const Text('大きさと罫線のスタイルが選べます'),
           onTap: () => Navigator.pop(c, 'blank'),
+        ),
+        const Divider(),
+        ListTile(
+          leading: const Icon(Icons.info_outline),
+          title: const Text('このアプリについて'),
+          onTap: () => Navigator.pop(c, 'about'),
         ),
       ],
     );
@@ -330,14 +332,17 @@ class _ShelfScreenState extends State<ShelfScreen> {
           MaterialPageRoute(builder: (_) => DeviceScanScreen(store: store)),
         );
         if (mounted) setState(() {});
-      case 'scan':
-        await _scan();
       case 'docx':
         await _createFromDocx();
       case 'text':
         await _createFromText();
       case 'blank':
         await _createBlank();
+      case 'about':
+        await Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => AboutScreen(store: store)),
+        );
     }
   }
 
@@ -526,17 +531,17 @@ class _ShelfScreenState extends State<ShelfScreen> {
       context,
       (c) => [
         ListTile(
-          leading: const Icon(Icons.text_snippet),
+          leading: const Icon(Icons.text_snippet_outlined),
           title: const Text('テキストにする'),
           onTap: () => Navigator.pop(c, BatchFormat.text),
         ),
         ListTile(
-          leading: const Icon(Icons.description),
+          leading: const Icon(Icons.description_outlined),
           title: const Text('Wordにする（簡易版）'),
           onTap: () => Navigator.pop(c, BatchFormat.word),
         ),
         ListTile(
-          leading: const Icon(Icons.image),
+          leading: const Icon(Icons.image_outlined),
           title: const Text('画像にする（ページごと）'),
           onTap: () => Navigator.pop(c, BatchFormat.images),
         ),
@@ -678,12 +683,12 @@ class _ShelfScreenState extends State<ShelfScreen> {
           onTap: () => Navigator.pop(c, 'rename'),
         ),
         ListTile(
-          leading: const Icon(Icons.folder),
+          leading: const Icon(Icons.folder_outlined),
           title: const Text('フォルダを決める'),
           onTap: () => Navigator.pop(c, 'folder'),
         ),
         ListTile(
-          leading: const Icon(Icons.share),
+          leading: const Icon(Icons.ios_share),
           title: const Text('共有する'),
           onTap: () => Navigator.pop(c, 'share'),
         ),
@@ -701,8 +706,8 @@ class _ShelfScreenState extends State<ShelfScreen> {
             onTap: () => Navigator.pop(c, 'sendoutputs'),
           ),
         ListTile(
-          leading: const Icon(Icons.delete, color: Colors.red),
-          title: const Text('消す', style: TextStyle(color: Colors.red)),
+          leading: const Icon(Icons.delete_outline),
+          title: const Text('消す'),
           onTap: () => Navigator.pop(c, 'delete'),
         ),
       ],
@@ -808,75 +813,65 @@ class _ShelfScreenState extends State<ShelfScreen> {
     if (mounted) setState(() {});
   }
 
-  /// Office 文書のアイコン（形式ごとに色と形を変える）
-  Widget _officeIcon(PdfDoc doc) {
-    final (icon, color) = switch (doc.kind) {
-      'docx' => (Icons.description, Colors.blue),
-      'pptx' => (Icons.slideshow, Colors.orange),
-      'xlsx' => (Icons.table_chart, Colors.green),
-      _ => (Icons.insert_drive_file, Colors.grey),
-    };
-    return Container(
-      color: Colors.grey.shade200,
-      child: Icon(icon, color: color),
-    );
-  }
+  /// 絵の代わりに紙へ置く印（形で種類を見分ける）
+  IconData _docIcon(PdfDoc doc) => switch (doc.kind) {
+        'docx' => Icons.article_outlined,
+        'pptx' => Icons.slideshow_outlined,
+        'xlsx' => Icons.table_chart_outlined,
+        _ => Icons.description_outlined,
+      };
 
-  /// Office 文書の補足行（簡易表示であることを本棚でも示す）
-  String _officeSubtitle(PdfDoc doc) {
+  /// 文書名の下の1行。どこまで読んだか、または何の文書か
+  String _docStatus(PdfDoc doc) {
+    final n = doc.pageCount;
     return switch (doc.kind) {
-      'pptx' => doc.pageCount > 0
-          ? 'PowerPoint文書 ・ ${doc.pageCount}スライド（簡易表示）'
-          : 'PowerPoint文書（簡易表示）',
-      'xlsx' => doc.pageCount > 0
-          ? 'Excel文書 ・ ${doc.pageCount}シート（簡易表示）'
-          : 'Excel文書（簡易表示）',
-      _ => 'Word文書（簡易表示）',
+      'docx' => 'Word',
+      'pptx' => n > 0 ? 'PowerPoint・$n枚' : 'PowerPoint',
+      'xlsx' => n > 0 ? 'Excel・$nシート' : 'Excel',
+      _ => [
+          if (n > 0) '${doc.lastPage + 1} / $nページ',
+          // UX-16：OCR完了は意味の読めないアイコンではなく文言で出す
+          if (doc.ocrDone) '文字化済み',
+        ].join('・'),
     };
   }
 
-  /// OCR・変換の結果の印。成果物がある時は、触るとそのまま送れる
+  /// OCR・変換の結果の印（UX-02）。文書を開いて結果を見たら消える。
+  /// 成果物がある時は、触るとそのまま送れる
   Widget _jobNote(PdfDoc doc) {
+    final failed = doc.lastJobFailed;
+    final canSend = !failed && doc.lastJobOutputs.isNotEmpty;
+    final color = failed ? AppColors.danger : AppColors.ink;
     return InkWell(
-      // UX-06：変換の成果物がある印は、タップでそのまま送れる
-      onTap: (!doc.lastJobFailed && doc.lastJobOutputs.isNotEmpty)
+      onTap: canSend
           ? () => Share.shareXFiles(
               doc.lastJobOutputs.map((f) => XFile(f)).toList(),
               subject: doc.title)
           : null,
-      child: Padding(
-        padding: const EdgeInsets.only(top: 4),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(
-              doc.lastJobFailed ? Icons.error : Icons.check_circle,
-              size: 14,
-              color: doc.lastJobFailed ? Colors.red : Colors.green,
-            ),
-            const SizedBox(width: 4),
-            Expanded(
-              child: Text(
-                doc.lastJobNote!,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: doc.lastJobFailed
-                      ? FontWeight.bold
-                      : FontWeight.normal,
-                  color: doc.lastJobFailed
-                      ? Colors.red
-                      : Colors.green.shade800,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: canSend ? 48 : 0),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: [
+              Icon(failed ? Icons.error : Icons.check_circle,
+                  size: 16, color: color),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  doc.lastJobNote!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: failed ? FontWeight.w700 : FontWeight.w400,
+                    color: color,
+                  ),
+                  maxLines: 4,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
               ),
-            ),
-            if (!doc.lastJobFailed && doc.lastJobOutputs.isNotEmpty)
-              const Padding(
-                padding: EdgeInsets.only(left: 4),
-                child: Icon(Icons.share, size: 14, color: Colors.green),
-              ),
-          ],
+              if (canSend) const Icon(Icons.ios_share, size: 16),
+            ],
+          ),
         ),
       ),
     );
@@ -884,101 +879,83 @@ class _ShelfScreenState extends State<ShelfScreen> {
 
   Widget _docTile(PdfDoc doc) {
     final selected = _selected.contains(doc.id);
-    return ListTile(
+    return Semantics(
       selected: selected,
-      leading: SizedBox(
-        width: 44,
-        height: 56,
-        child: doc.isOffice
-            ? _officeIcon(doc)
-            : FutureBuilder<List<int>?>(
-                future: _thumb(store, doc),
-                builder: (c, snap) {
-                  if (snap.hasData && snap.data != null) {
-                    return Image.memory(Uint8List.fromList(snap.data!),
-                        fit: BoxFit.cover);
-                  }
-                  return Container(
-                    color: Colors.grey.shade200,
-                    child:
-                        const Icon(Icons.picture_as_pdf, color: Colors.red),
-                  );
-                },
-              ),
-      ),
-      title: Row(
-        children: [
-          Expanded(
-              child: Text(doc.title,
-                  maxLines: 1, overflow: TextOverflow.ellipsis)),
-          if (doc.isSample)
-            const Chip(
-                label: Text('サンプル', style: TextStyle(fontSize: 10)),
-                visualDensity: VisualDensity.compact),
-          if (doc.favorite)
-            const Icon(Icons.star, size: 16, color: Colors.amber),
-        ],
-      ),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // UX-16：OCR完了は意味の読めないアイコンではなく文言で出す
-          if (doc.isOffice)
-            Text(_officeSubtitle(doc))
-          else ...[
-            Text(doc.pageCount > 0
-                ? '${doc.lastPage + 1} / ${doc.pageCount} ページ${doc.ocrDone ? ' ・ 文字化済み' : ''}'
-                : 'ページ数は開くと分かります'),
-            if (doc.pageCount > 0)
-              LinearProgressIndicator(value: doc.progress, minHeight: 3),
-          ],
-          // F44：スキャンした文書は、文字化で編集可能な形（Word等）にできることを伝える
-          if (doc.fromScan && !doc.ocrDone)
-            const Padding(
-              padding: EdgeInsets.only(top: 2),
-              child: Text('スキャンした文書です。開いて文字化すると、探したりWordにしたりできます',
-                  style: TextStyle(fontSize: 11, color: Colors.grey)),
-            ),
-          // OCR・変換の結果の印（UX-02）。失敗は成功より目立つ形で残す。
-          // 文書を開いて結果を見たら消える。
-          if (doc.lastJobNote != null) _jobNote(doc),
-        ],
-      ),
-      trailing: _selectMode
-          // 結合は選んだ順につながるため、順番を数字で見せる
-          ? selected
-              ? CircleAvatar(
-                  radius: 12,
-                  backgroundColor: Theme.of(context).colorScheme.primary,
-                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                  child: Text('${_selected.toList().indexOf(doc.id) + 1}',
-                      style: const TextStyle(fontSize: 13)),
-                )
-              : const Icon(Icons.radio_button_unchecked)
-          : null,
-      onTap: () {
-        if (_selectMode) {
-          if (doc.isOffice) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                content: Text('Office文書は、開いて「PDFにする」から選べるようになります')));
-            return;
+      child: InkWell(
+        onTap: () {
+          if (!_selectMode) {
+            widget.onOpenDoc(doc);
+          } else if (doc.isOffice) {
+            _toast('Office文書は、開いて「PDFにする」から選べるようになります');
+          } else {
+            setState(() {
+              selected ? _selected.remove(doc.id) : _selected.add(doc.id);
+            });
           }
-          setState(() {
-            selected ? _selected.remove(doc.id) : _selected.add(doc.id);
-          });
-        } else {
-          widget.onOpenDoc(doc);
-        }
-      },
-      onLongPress: () {
-        if (_selectMode) {
-          setState(() => _selected.clear());
-        } else {
-          _docMenu(doc);
-        }
-      },
+        },
+        onLongPress: () {
+          if (_selectMode) {
+            setState(() => _selected.clear());
+          } else {
+            _docMenu(doc);
+          }
+        },
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 0.78,
+              child: Stack(fit: StackFit.expand, children: [
+                if (doc.isOffice)
+                  PaperSheet(icon: _docIcon(doc), selected: selected)
+                else
+                  FutureBuilder<List<int>?>(
+                    future: _thumb(store, doc),
+                    builder: (c, snap) => PaperSheet(
+                      image: snap.data,
+                      icon: snap.connectionState == ConnectionState.done
+                          ? _docIcon(doc)
+                          : null,
+                      selected: selected,
+                    ),
+                  ),
+                if (_selectMode && !doc.isOffice)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    // 結合は選んだ順につながるため、順番を数字で見せる
+                    child: SelectMark(
+                        order: selected
+                            ? _selected.toList().indexOf(doc.id) + 1
+                            : null),
+                  )
+                else if (doc.favorite)
+                  const Positioned(
+                    top: 4,
+                    right: 4,
+                    child: Icon(Icons.star,
+                        size: 20,
+                        color: AppColors.ink,
+                        semanticLabel: 'お気に入り'),
+                  ),
+              ]),
+            ),
+            const SizedBox(height: 8),
+            Text(doc.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 14, color: AppColors.ink)),
+            if (doc.isSample) _small('サンプル'),
+            if (_docStatus(doc).isNotEmpty) _small(_docStatus(doc)),
+            if (doc.lastJobNote != null) _jobNote(doc),
+          ],
+        ),
+      ),
     );
   }
+
+  Widget _small(String text) => Text(text,
+      style: const TextStyle(fontSize: 12, color: AppColors.sub));
 
   @override
   Widget build(BuildContext context) {
@@ -987,7 +964,9 @@ class _ShelfScreenState extends State<ShelfScreen> {
       builder: (context, _) {
         final cont = store.continueDoc;
         final docs = _visibleDocs;
+        final firstRun = _isFirstRun(cont);
         return Scaffold(
+          backgroundColor: AppColors.desk,
           appBar: AppBar(
             title: _searching
                 ? TextField(
@@ -998,117 +977,120 @@ class _ShelfScreenState extends State<ShelfScreen> {
                   )
                 : Text(_selectMode ? '${_selected.length}件 選択中' : 'PDFのこたえ'),
             actions: [
-              if (_selectMode) ...[
-                IconButton(
-                  icon: const Icon(Icons.merge_type),
-                  tooltip: '結合する',
-                  onPressed: _selected.length >= 2 ? _mergeSelected : null,
-                ),
-                IconButton(
-                  icon: const Icon(Icons.swap_horiz),
-                  tooltip: '一括変換',
-                  onPressed: _batchConvert,
-                ),
+              if (_selectMode)
                 IconButton(
                   icon: const Icon(Icons.close),
                   tooltip: '選択をやめる',
                   onPressed: () => setState(() => _selected.clear()),
-                ),
-              ] else ...[
+                )
+              else ...[
                 IconButton(
                   icon: Icon(_searching ? Icons.close : Icons.search),
-                  tooltip: '探す',
+                  tooltip: _searching ? '探すのをやめる' : '探す',
                   onPressed: () => setState(() {
                     _searching = !_searching;
                     if (!_searching) _query = '';
                   }),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.folder_open),
-                  tooltip: '開く',
+                  icon: const Icon(Icons.more_vert),
+                  tooltip: 'その他',
                   onPressed: _openMenu,
                 ),
-                IconButton(
-                  icon: const Icon(Icons.info_outline),
-                  tooltip: 'このアプリについて',
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) => AboutScreen(store: store)),
-                  ),
-                ),
               ],
+              const SizedBox(width: 4),
             ],
           ),
+          bottomNavigationBar: _bottomBar(),
           // 小さい画面や横向きでも一覧に届くよう、全体を1つのスクロールにする
           body: CustomScrollView(slivers: [
-            SliverToBoxAdapter(
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-              // B-2：初回（サンプルだけの本棚）は MOCK_v1 §2 の形にする。
-              // 続きカードではなく「試し読み」の案内として一段弱く見せ、
-              // 「開いてみる」ボタンと、自分のPDFの入れ方を添える。
-              if (_isFirstRun(cont))
-                _firstRunPanel(cont!)
-              else if (cont != null && !_searching && !_selectMode)
-                _continueCard(cont),
-              // v1.4.0：使用ケース起点の入り口。続きカードの主役の座は
-              // そのままに、その下へ「用事の言葉」で3件だけ置く（近道であり、
-              // 既存導線の置き換えではない）。初回はリスト領域側に出す
-              if (!_searching && !_selectMode && !_isFirstRun(cont))
-                _useCaseEntries(),
-              if (!_isFirstRun(cont))
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Row(
-                  children: [
-                    ChoiceChip(
-                      label: const Text('最近'),
-                      selected: _tab == 0,
-                      onSelected: (_) => setState(() => _tab = 0),
-                    ),
-                    const SizedBox(width: 8),
-                    ChoiceChip(
-                      label: const Text('お気に入り'),
-                      selected: _tab == 1,
-                      onSelected: (_) => setState(() => _tab = 1),
-                    ),
-                    const SizedBox(width: 8),
-                    ChoiceChip(
-                      label: const Text('フォルダ'),
-                      selected: _tab == 2,
-                      onSelected: (_) => setState(() => _tab = 2),
-                    ),
-                    if (_tab == 2 && _folder.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      DropdownButton<String>(
-                        value: _folders.contains(_folder) ? _folder : null,
-                        hint: const Text('選ぶ'),
-                        items: _folders
-                            .map((f) =>
-                                DropdownMenuItem(value: f, child: Text(f)))
-                            .toList(),
-                        onChanged: (v) => setState(() => _folder = v ?? ''),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close, size: 18),
-                        tooltip: 'フォルダ選択をやめる',
-                        onPressed: () => setState(() => _folder = ''),
-                      ),
-                    ],
-                  ],
+            if (cont != null && !_searching && !_selectMode)
+              SliverToBoxAdapter(child: _continuePaper(cont, firstRun)),
+            if (!firstRun && store.docs.isNotEmpty)
+              SliverToBoxAdapter(
+                child: DeskTabs(
+                  labels: const ['最近', 'お気に入り', 'フォルダ'],
+                  index: _tab,
+                  onChanged: (i) => setState(() => _tab = i),
                 ),
               ),
-              if (!_isFirstRun(cont)) const Divider(height: 1),
-              // UX-11：常設の使い方フッターは置かない（入口の文言側で伝える）
-              ]),
-            ),
-            _buildListArea(docs),
+            if (_tab == 2 && _folder.isNotEmpty)
+              SliverToBoxAdapter(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Tooltip(
+                    message: 'フォルダの一覧に戻る',
+                    child: TextButton.icon(
+                      onPressed: () => setState(() => _folder = ''),
+                      icon: const Icon(Icons.arrow_back, size: 20),
+                      label: Text(_folder),
+                    ),
+                  ),
+                ),
+              ),
+            if (!firstRun) _buildListArea(docs),
           ]),
         );
       },
+    );
+  }
+
+  /// 下に固定した3つの用事。選択中は、選んだ文書への操作に替わる
+  Widget _bottomBar() {
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+        child: Row(
+          children: _selectMode
+              ? [
+                  Expanded(
+                    child: CapsuleButton(
+                      icon: Icons.merge_type,
+                      label: '結合する',
+                      onPressed: _selected.length >= 2 ? _mergeSelected : null,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: CapsuleButton(
+                      icon: Icons.swap_horiz,
+                      label: '変換する',
+                      onPressed: _batchConvert,
+                    ),
+                  ),
+                ]
+              : [
+                  Expanded(
+                    flex: 10,
+                    child: CapsuleButton(
+                      icon: Icons.folder_outlined,
+                      label: '開く',
+                      onPressed: _pickAndOpen,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 12,
+                    child: CapsuleButton(
+                      icon: Icons.document_scanner_outlined,
+                      label: 'スキャン',
+                      onPressed: _scanAndOpen,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 11,
+                    child: CapsuleButton(
+                      icon: Icons.draw_outlined,
+                      label: 'サイン',
+                      seal: true,
+                      onPressed: _startSignFlow,
+                    ),
+                  ),
+                ],
+        ),
+      ),
     );
   }
 
@@ -1119,31 +1101,25 @@ class _ShelfScreenState extends State<ShelfScreen> {
           child: Center(
               child: Padding(padding: const EdgeInsets.all(24), child: child)),
         );
-    // B-2：初回はパネル側で案内する。v1.4.0：その下に使用ケースの
-    // 入り口を並べ、試し読みと並んで最初に目に入る形にする
-    if (_isFirstRun(store.continueDoc)) {
-      return SliverToBoxAdapter(child: _useCaseEntries());
-    }
+    Widget message(String text) => centered(Text(text,
+        textAlign: TextAlign.center,
+        style: const TextStyle(fontSize: 14, color: AppColors.sub)));
     // UX-12：フォルダを選ぶ前の「フォルダ」タブは全件リストにしない
     if (_tab == 2 && _folder.isEmpty && _query.isEmpty && !_selectMode) {
       if (_folders.isEmpty) {
-        return centered(const Text(
-            'フォルダはまだありません。\n文書を長押しして「フォルダを決める」で作れます。',
-            textAlign: TextAlign.center));
+        return message('フォルダはまだありません。\n文書を長押しして「フォルダを決める」で作れます。');
       }
       return SliverList.list(
         children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: Text('フォルダを選んでください',
-                style: TextStyle(fontSize: 13, color: Colors.grey)),
-          ),
           for (final f in _folders)
             ListTile(
-              leading: const Icon(Icons.folder),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+              leading: const Icon(Icons.folder_outlined),
               title: Text(f),
-              trailing:
-                  Text('${store.docs.where((d) => d.folder == f).length}件'),
+              trailing: Text(
+                  '${store.docs.where((d) => d.folder == f).length}件',
+                  style:
+                      const TextStyle(fontSize: 14, color: AppColors.sub)),
               onTap: () => setState(() => _folder = f),
             ),
         ],
@@ -1156,26 +1132,59 @@ class _ShelfScreenState extends State<ShelfScreen> {
           Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.picture_as_pdf, size: 48, color: Colors.grey),
-              const SizedBox(height: 12),
-              const Text('まだ何もありません。'),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: _openMenu,
-                icon: const Icon(Icons.folder_open),
-                label: const Text('PDFを開く'),
+              const Text('まだ何もありません。',
+                  style: TextStyle(fontSize: 16, color: AppColors.ink)),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: _pickAndOpen,
+                child: const Text('PDFを開く'),
               ),
             ],
           ),
         );
       }
-      return centered(const Text('ここにはまだ何もありません。',
-          style: TextStyle(color: Colors.grey)));
+      return message(_query.isNotEmpty
+          ? '見つかりませんでした。'
+          : _tab == 1
+              ? 'お気に入りはまだありません。\n文書を長押しして付けられます。'
+              : 'ほかの文書はまだありません。');
     }
-    return SliverList.builder(
-      itemCount: docs.length,
-      itemBuilder: (c, i) => _docTile(docs[i]),
-    );
+    return _paperGrid(docs);
+  }
+
+  /// 紙を机に並べる。題名や知らせの長さが違っても切れないよう、
+  /// 高さを決めずに1段ずつ組む
+  Widget _paperGrid(List<PdfDoc> docs) {
+    return SliverLayoutBuilder(builder: (context, constraints) {
+      const gap = 16.0;
+      final width = constraints.crossAxisExtent - 40;
+      // 文字を大きくしている時は、1枚の幅も広げる
+      final tile =
+          96 * MediaQuery.textScalerOf(context).scale(14).clamp(14, 24) / 14;
+      final columns = ((width + gap) / (tile + gap)).floor().clamp(1, 8);
+      return SliverPadding(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+        sliver: SliverList.builder(
+          itemCount: (docs.length / columns).ceil(),
+          itemBuilder: (c, row) => Padding(
+            padding: const EdgeInsets.only(bottom: 20),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < columns; i++) ...[
+                  if (i > 0) const SizedBox(width: gap),
+                  Expanded(
+                    child: row * columns + i < docs.length
+                        ? _docTile(docs[row * columns + i])
+                        : const SizedBox(),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    });
   }
 
   /// 初回状態か（本棚にサンプルしかない）
@@ -1186,170 +1195,149 @@ class _ShelfScreenState extends State<ShelfScreen> {
       !_searching &&
       !_selectMode;
 
-  /// 初回体験のパネル（B-2、MOCK_v1 §2）
-  Widget _firstRunPanel(PdfDoc sample) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
+  /// 主役：読みかけのページそのものを、机に置いた紙として見せる
+  Widget _continuePaper(PdfDoc doc, bool firstRun) {
+    final height =
+        (MediaQuery.sizeOf(context).height * 0.38).clamp(120.0, 324.0);
+    final title = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(doc.title,
+            style: const TextStyle(
+                fontSize: 24,
+                height: 1.3,
+                fontWeight: FontWeight.w700,
+                color: AppColors.ink),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis),
+        if (_docStatus(doc).isNotEmpty)
+          Text(_docStatus(doc),
+              style: const TextStyle(fontSize: 14, color: AppColors.sub)),
+      ],
+    );
+    final button = FilledButton(
+      onPressed: () => widget.onOpenDoc(doc),
+      child: Text(firstRun ? '開いてみる' : '続きを読む'),
+    );
+    return InkWell(
+      onTap: () => widget.onOpenDoc(doc),
+      onLongPress: () => _docMenu(doc),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('まだ何もありません',
-              style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 12),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: 44,
-                height: 56,
-                child: FutureBuilder<List<int>?>(
-                  future: _thumb(store, sample),
-                  builder: (c, snap) {
-                    if (snap.hasData && snap.data != null) {
-                      return Image.memory(Uint8List.fromList(snap.data!),
-                          fit: BoxFit.cover);
-                    }
-                    return Container(
-                      color: Colors.grey.shade200,
-                      child: const Icon(Icons.picture_as_pdf,
-                          color: Colors.red),
-                    );
-                  },
+          // 紙の下は机の手前へ続く。影も含めて、ここで切る
+          ClipRect(
+            child: Container(
+              height: height,
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(36, 4, 36, 0),
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: SizedBox.expand(
+                  child: doc.isOffice
+                      ? PaperSheet(icon: _docIcon(doc), small: false)
+                      : _CurrentPagePaper(store: store, doc: doc),
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(sample.title,
-                        style: const TextStyle(
-                            fontSize: 15, fontWeight: FontWeight.bold)),
-                    Text(
-                        sample.pageCount > 0
-                            ? '${sample.pageCount}ページ・試し読み用'
-                            : '試し読み用',
-                        style: const TextStyle(
-                            fontSize: 12, color: Colors.grey)),
-                    const Text('開いて「書く」「署名」を試せます。',
-                        style: TextStyle(fontSize: 12, color: Colors.grey)),
-                    const SizedBox(height: 8),
-                    FilledButton(
-                      onPressed: () => widget.onOpenDoc(sample),
-                      child: const Text('開いてみる'),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+            ),
           ),
-          const SizedBox(height: 12),
-          const Text('自分のPDFは右上の「開く」から入れられます。',
-              style: TextStyle(fontSize: 12, color: Colors.grey)),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+            // 文字を大きくしている時は、題名が切れないようボタンを下へ回す
+            child: MediaQuery.textScalerOf(context).scale(16) > 20
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [title, const SizedBox(height: 12), button],
+                  )
+                : Row(children: [
+                    Expanded(child: title),
+                    const SizedBox(width: 12),
+                    button,
+                  ]),
+          ),
+          if (doc.lastJobNote != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: _jobNote(doc),
+            ),
+          if (firstRun)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 8, 20, 24),
+              child: Text('「書く」「署名」を試せます。\n自分のPDFは、下の「開く」から入れられます。',
+                  style: TextStyle(
+                      fontSize: 14, height: 1.6, color: AppColors.sub)),
+            ),
         ],
       ),
     );
   }
+}
 
-  /// v1.4.0：使用ケース起点の入り口（需要調査のきっかけ上位から3件）。
-  /// 文言は機能名ではなく用事の言葉で書き、既存機能への近道としてつなぐ
-  Widget _useCaseEntries() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Padding(
-            padding: EdgeInsets.only(left: 4, bottom: 6),
-            child: Text('何をしたいですか？',
-                style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.grey)),
-          ),
-          _entryTile(
-            icon: Icons.draw,
-            title: 'サインして返したい',
-            subtitle: '契約書・申込書に署名して、そのまま送る',
-            onTap: _startSignFlow,
-          ),
-          _entryTile(
-            icon: Icons.menu_book,
-            title: '書類を読みたい',
-            subtitle: '届いたPDFを選んで開く',
-            onTap: _pickAndOpen,
-          ),
-          _entryTile(
-            icon: Icons.document_scanner,
-            title: '紙をスキャンして送りたい',
-            subtitle: 'カメラで撮ってPDFにする',
-            onTap: _scanAndOpen,
-          ),
-        ],
-      ),
-    );
+/// 読みかけのページの絵。読む画面が上に出ている間は描き直さない
+/// （ページをめくるたびに裏でPDFを開かないため）
+class _CurrentPagePaper extends StatefulWidget {
+  const _CurrentPagePaper({required this.store, required this.doc});
+
+  final LibraryStore store;
+  final PdfDoc doc;
+
+  @override
+  State<_CurrentPagePaper> createState() => _CurrentPagePaperState();
+}
+
+class _CurrentPagePaperState extends State<_CurrentPagePaper> {
+  String? _key;
+  List<int>? _image;
+  bool _failed = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh();
   }
 
-  Widget _entryTile({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required VoidCallback onTap,
-  }) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      child: ListTile(
-        leading: Icon(icon, color: Theme.of(context).colorScheme.primary),
-        title:
-            Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
-        subtitle: Text(subtitle),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: onTap,
-      ),
-    );
+  @override
+  void didUpdateWidget(_CurrentPagePaper old) {
+    super.didUpdateWidget(old);
+    _refresh();
   }
 
-  Widget _continueCard(PdfDoc doc) {
-    return Card(
-      margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-      color: Theme.of(context).colorScheme.primaryContainer,
-      child: InkWell(
-        onTap: () => widget.onOpenDoc(doc),
-        onLongPress: () => _docMenu(doc),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              const Icon(Icons.play_circle_fill, size: 40),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('続きから読む',
-                        style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.bold)),
-                    Text(doc.title,
-                        style: const TextStyle(
-                            fontSize: 17, fontWeight: FontWeight.bold),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis),
-                    Text(doc.pageCount > 0
-                        ? '${doc.lastPage + 1} / ${doc.pageCount} ページ'
-                        : ''),
-                    if (doc.pageCount > 0)
-                      LinearProgressIndicator(
-                          value: doc.progress, minHeight: 4),
-                    if (doc.lastJobNote != null) _jobNote(doc),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+  Future<void> _refresh() async {
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    final doc = widget.doc;
+    final file = File(widget.store.filePathOf(doc));
+    final stat = file.statSync();
+    final key =
+        '${doc.id}_${doc.lastPage}_${stat.size}_${stat.modified.millisecondsSinceEpoch}';
+    if (key == _key) return;
+    // 別の文書に替わった時は、前の文書のページを残さない
+    if (_key?.startsWith('${doc.id}_') != true) _image = null;
+    _key = key;
+    _failed = false;
+    List<int>? image;
+    try {
+      if (stat.type != FileSystemEntityType.notFound) {
+        image = await PageRenderer.renderPagePng(file.path, doc.lastPage + 1,
+            scale: 1.6);
+      }
+    } catch (_) {
+      // パスワード付きなど。紙に印だけを出す
+    }
+    if (!mounted || _key != key) return;
+    setState(() {
+      _image = image;
+      _failed = image == null;
+    });
   }
+
+  @override
+  Widget build(BuildContext context) => PaperSheet(
+        image: _image,
+        icon: _failed ? Icons.description_outlined : null,
+        small: false,
+        fit: BoxFit.fitWidth,
+      );
 }
 
 // ファイル名ユーティリティ（未使用 import 防止用に公開）
