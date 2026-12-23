@@ -222,8 +222,8 @@ void main() {
     expect(find.text('OCRできませんでした。別のPDFで試すか、そのまま読めます。'),
         findsOneWidget);
     // 成功と失敗でアイコンが区別できる
-    expect(find.byIcon(Icons.check_circle), findsWidgets);
-    expect(find.byIcon(Icons.error), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_outline), findsWidgets);
+    expect(find.byIcon(Icons.error_outline), findsOneWidget);
   });
 
   testWidgets('ページ操作：回転の前に確認が出て、やめると実行されない（UX-01）',
@@ -496,7 +496,6 @@ void main() {
     await tester.pump();
     // MOCK_v1 §2：続きカードではなく試し読みの案内
     expect(find.text('続きを読む'), findsNothing);
-    expect(find.textContaining('試せます'), findsOneWidget);
     expect(find.textContaining('自分のPDFは、下の「開く」'), findsOneWidget);
     await tester.tap(find.text('開いてみる'));
     expect(opened?.id, 's1');
@@ -504,9 +503,7 @@ void main() {
 
   testWidgets('このアプリについて：版数・保存先・プライバシーが出る（C-3/C-4）',
       (tester) async {
-    final tmp = await tester.runAsync(() => Directory.systemTemp.createTemp());
-    final store = LibraryStore.withBase(tmp!);
-    await tester.pumpWidget(MaterialApp(home: AboutScreen(store: store)));
+    await tester.pumpWidget(const MaterialApp(home: AboutScreen()));
     await tester.pump();
     expect(find.text('このアプリについて'), findsOneWidget);
     expect(find.textContaining('バージョン $appVersionLabel'), findsOneWidget);

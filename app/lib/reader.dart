@@ -299,8 +299,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
             if (showWrong)
-              Text('パスワードが違います。もう一度入れてください。',
-                  style: TextStyle(color: Theme.of(c).colorScheme.error))
+              Row(children: [
+                Icon(Icons.error_outline,
+                    size: 20, color: Theme.of(c).colorScheme.error),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('パスワードが違います。',
+                      style: TextStyle(color: Theme.of(c).colorScheme.error)),
+                ),
+              ])
             else
               const Text('開くためのパスワードを入れてください。'),
             TextField(
@@ -394,7 +401,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: failed
             ? Row(children: [
-                const Icon(Icons.error, color: AppColors.paper, size: 20),
+                const Icon(Icons.error_outline, color: AppColors.paper, size: 20),
                 const SizedBox(width: 8),
                 Expanded(child: Text(note)),
               ])
@@ -883,7 +890,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         ListTile(
           leading: const Icon(Icons.lock_outline),
           title: Text(hasPassword ? 'パスワードを変える' : 'パスワードを付ける'),
-          subtitle: const Text('開く時にパスワードが必要になります。印刷・コピーなどの許可も選べます'),
+          subtitle: const Text('印刷やコピーの許可も選べます'),
           onTap: () => Navigator.pop(c, 'set'),
         ),
         if (hasPassword)
@@ -936,21 +943,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 onChanged: (v) =>
                     setDialogState(() => allowPrint = v ?? true),
                 title: const Text('印刷'),
-                dense: true,
+                contentPadding: EdgeInsets.zero,
               ),
               CheckboxListTile(
                 value: allowCopy,
                 onChanged: (v) =>
                     setDialogState(() => allowCopy = v ?? true),
                 title: const Text('文字のコピー'),
-                dense: true,
+                contentPadding: EdgeInsets.zero,
               ),
               CheckboxListTile(
                 value: allowEdit,
                 onChanged: (v) =>
                     setDialogState(() => allowEdit = v ?? true),
                 title: const Text('編集・注釈'),
-                dense: true,
+                contentPadding: EdgeInsets.zero,
               ),
               Text('許可の設定は、対応したアプリで守られます。',
                   style: Theme.of(c).textTheme.bodySmall),
@@ -1047,13 +1054,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
         ListTile(
           leading: const Icon(Icons.compress),
           title: const Text('そのまま圧縮'),
-          subtitle: const Text('文字はそのまま残ります。減り方は控えめです'),
+          subtitle: const Text('文字は残ります。減り方は控えめです'),
           onTap: () => Navigator.pop(c, 'stream'),
         ),
         ListTile(
           leading: const Icon(Icons.photo_size_select_small),
           title: const Text('しっかり圧縮'),
-          subtitle: const Text('ページが画像になります。他のアプリでは文字を探せなくなります'),
+          subtitle: const Text('他のアプリで文字を探せなくなります'),
           onTap: () => Navigator.pop(c, 'render'),
         ),
       ],
@@ -1179,24 +1186,24 @@ class _ReaderScreenState extends State<ReaderScreen> {
       (c) => [
         ListTile(
           leading: const Icon(Icons.ios_share),
-          title: const Text('共有する（印を付けたまま送ります）'),
-          subtitle: const Text('印はPDFの注釈として入るので、他のアプリでも見えます'),
+          title: const Text('共有する（印つき）'),
+          subtitle: const Text('印は他のアプリでも見えます'),
           onTap: () => Navigator.pop(c, 'share'),
         ),
         ListTile(
-          leading: const Icon(Icons.download),
+          leading: const Icon(Icons.download_outlined),
           title: const Text('端末に保存する（印つき）'),
-          subtitle: const Text('ダウンロードなど、好きなフォルダを選べます'),
+          subtitle: const Text('好きなフォルダを選べます'),
           onTap: () => Navigator.pop(c, 'device'),
         ),
         ListTile(
-          leading: const Icon(Icons.save_alt),
+          leading: const Icon(Icons.save_outlined),
           title: const Text('ファイルとして保存（印つき）'),
-          subtitle: const Text('印を付けたPDFを本棚にもう1件置きます'),
+          subtitle: const Text('本棚にもう1件置きます'),
           onTap: () => Navigator.pop(c, 'save'),
         ),
         ListTile(
-          leading: const Icon(Icons.print),
+          leading: const Icon(Icons.print_outlined),
           title: const Text('印刷する'),
           onTap: () => Navigator.pop(c, 'print'),
         ),
@@ -1255,7 +1262,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       builder: (c) => AlertDialog(
         title: const Text('文字化（OCR）'),
         content: const Text(
-            '画質が低いと文字化できないことがあります。\n処理は端末の中だけで行い、裏で回ります。'),
+            '画質が低いと、読み取れないことがあります。'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(c, false),
@@ -1310,13 +1317,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
         ),
         if (doc.annotations.isNotEmpty)
           ListTile(
-            leading: const Icon(Icons.brush),
+            leading: const Icon(Icons.brush_outlined),
             title: const Text('画像にする（印つき）'),
             subtitle: const Text('付けた印も一緒に画像に入ります'),
             onTap: () => Navigator.pop(c, 'imagesAnn'),
           ),
         ListTile(
-          leading: const Icon(Icons.description_outlined),
+          leading: const Icon(Icons.article_outlined),
           title: const Text('Wordにする（簡易版）'),
           subtitle: const Text('表や段組は崩れることがあります'),
           onTap: () => Navigator.pop(c, 'word'),
@@ -1468,24 +1475,20 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<void> _showDocSwitcher() async {
-    final target = await showModalBottomSheet<PdfDoc>(
-      context: _ui,
-      builder: (c) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const ListTile(title: Text('別のPDFを開く')),
-            // Office文書は別の画面で開くため、ここには出さない
-            for (final d in store.recentDocs.where((d) => !d.isOffice))
-              ListTile(
-                leading: const Icon(Icons.description_outlined),
-                title: Text(d.title),
-                selected: d.id == doc.id,
-                onTap: () => Navigator.pop(c, d),
-              ),
-          ],
-        ),
-      ),
+    final target = await showActionSheet<PdfDoc>(
+      _ui,
+      (c) => [
+        const SheetTitle('別のPDFを開く'),
+        // Office文書は別の画面で開くため、ここには出さない
+        for (final d in store.recentDocs.where((d) => !d.isOffice))
+          ListTile(
+            leading: const Icon(Icons.description_outlined),
+            title: Text(d.title),
+            selected: d.id == doc.id,
+            trailing: d.id == doc.id ? const Icon(Icons.check) : null,
+            onTap: () => Navigator.pop(c, d),
+          ),
+      ],
     );
     if (target != null && target.id != doc.id && mounted) {
       Navigator.pushReplacement(
@@ -2682,14 +2685,15 @@ class _SignSheetState extends State<_SignSheet> {
               if (widget.fields.any((f) => !f.isText))
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
-                  child: Text('チェックボックスなど、一部の欄には入力できません。',
+                  child: Text('入力できない欄があります。',
                       style: TextStyle(
                           color:
                               Theme.of(context).colorScheme.onSurfaceVariant)),
                 ),
               if (_ctrls.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                const Text('フォーム入力'),
+                const Text('フォーム入力',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
                 for (final e in _ctrls.entries)
                   TextField(
                     controller: e.value,
@@ -2706,7 +2710,8 @@ class _SignSheetState extends State<_SignSheet> {
                 ),
                 const SizedBox(height: 16),
               ],
-              const Text('署名の作り方'),
+              const Text('署名の作り方',
+                  style: TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
               Wrap(
                 children: [
@@ -2777,7 +2782,7 @@ class _SignSheetState extends State<_SignSheet> {
                   Container(
                     height: 120,
                     width: double.infinity,
-                    color: Colors.white,
+                    color: AppColors.paper,
                     child: Image.memory(Uint8List.fromList(_pickedImage!),
                         fit: BoxFit.contain),
                   ),
@@ -2902,19 +2907,15 @@ class OutlineSheet extends StatelessWidget {
           shrinkWrap: true,
           children: [
             if (bookmarks.isNotEmpty) ...[
-              const ListTile(
-                title: Text('しおり',
-                    style: TextStyle(fontWeight: FontWeight.w700)),
-                dense: true,
-              ),
+              const SheetTitle('しおり'),
               for (final b in bookmarks)
                 ListTile(
-                  leading: const Icon(Icons.bookmark, size: 20),
+                  leading: const Icon(Icons.bookmark),
                   title: Text('${b + 1}ページ'),
                   trailing: onRemoveBookmark == null
                       ? null
                       : IconButton(
-                          icon: const Icon(Icons.close, size: 18),
+                          icon: const Icon(Icons.close),
                           tooltip: 'しおりを外す',
                           onPressed: () => onRemoveBookmark!(b),
                         ),
@@ -2922,11 +2923,7 @@ class OutlineSheet extends StatelessWidget {
                 ),
             ],
             if (outline.isNotEmpty) ...[
-              const ListTile(
-                title: Text('目次',
-                    style: TextStyle(fontWeight: FontWeight.w700)),
-                dense: true,
-              ),
+              const SheetTitle('目次'),
               for (final o in outline)
                 ListTile(
                   contentPadding:
@@ -2996,7 +2993,7 @@ class TextPageView extends StatelessWidget {
               TextButton.icon(
                 onPressed: onReadAloud,
                 icon: Icon(
-                    speaking ? Icons.stop : Icons.volume_up_outlined,
+                    speaking ? Icons.stop_circle_outlined : Icons.volume_up_outlined,
                     size: 18),
                 label: Text(speaking ? '読み上げを止める' : '読み上げで聞く'),
               ),

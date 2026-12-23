@@ -288,6 +288,20 @@ void main() {
       expect(find.textContaining('りんご', findRichText: true), findsWidgets);
     });
 
+    testWidgets('DOCX：端末の文字の大きさに合わせる', (tester) async {
+      final doc = await register(tester, 'docx', docxFixture());
+      await tester.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+          child: OfficeViewerScreen(store: store, doc: doc),
+        ),
+      ));
+      await pumpUntilFound(tester, '太字の部分');
+      final text = tester.widget<RichText>(
+          find.textContaining('太字の部分', findRichText: true));
+      expect(text.textScaler.scale(10), 20);
+    });
+
     testWidgets('PPTX：次ボタンで2枚目へ進む', (tester) async {
       final doc = await register(tester, 'pptx', pptxFixture());
       await tester.pumpWidget(MaterialApp(

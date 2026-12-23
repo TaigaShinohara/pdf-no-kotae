@@ -134,12 +134,20 @@ ThemeData _theme(Brightness brightness) {
         textStyle: buttonText,
       ),
     ),
+    iconButtonTheme:
+        IconButtonThemeData(style: IconButton.styleFrom(foregroundColor: ink)),
+    // 影は紙だけなので、つまみにも付けない
+    sliderTheme: const SliderThemeData(
+      thumbShape: RoundSliderThumbShape(elevation: 0, pressedElevation: 0),
+    ),
     chipTheme: ChipThemeData(
       shape: const StadiumBorder(),
       side: BorderSide(color: line),
       backgroundColor: paper,
       selectedColor: ink,
-      showCheckmark: false,
+      // 選んだことを色だけで示さない
+      showCheckmark: true,
+      checkmarkColor: onInk,
       labelStyle: chipText,
       secondaryLabelStyle: chipText,
     ),
@@ -163,14 +171,9 @@ ThemeData _theme(Brightness brightness) {
       titleTextStyle: text(16, bold),
       contentTextStyle: text(14),
     ),
-    popupMenuTheme: PopupMenuThemeData(
-      color: paper,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(20))),
-      labelTextStyle: WidgetStatePropertyAll(text(16)),
-    ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
+      elevation: 0, // 影は紙だけ
       backgroundColor: colors.inverseSurface,
       contentTextStyle: text(14, FontWeight.w400, AppColors.paper),
       actionTextColor: AppColors.paper,

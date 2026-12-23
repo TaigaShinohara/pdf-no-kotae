@@ -111,6 +111,8 @@ class CapsuleButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 文字を大きくしている時は絵を外し、並んだボタンの字の大きさをそろえる
+    final largeText = MediaQuery.textScalerOf(context).scale(16) > 17.5;
     return FilledButton(
       style: FilledButton.styleFrom(
         backgroundColor: seal ? AppColors.seal : AppColors.paper,
@@ -130,11 +132,13 @@ class CapsuleButton extends StatelessWidget {
       child: FittedBox(
         fit: BoxFit.scaleDown,
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          if (icon != null) ...[
+          if (icon != null && !largeText) ...[
             Icon(icon, size: 22),
             const SizedBox(width: 6),
           ],
-          Text(label),
+          Text(label,
+              textScaler: MediaQuery.textScalerOf(context)
+                  .clamp(maxScaleFactor: 1.3)),
         ]),
       ),
     );

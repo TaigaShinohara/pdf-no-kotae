@@ -214,10 +214,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
     final choice = await showActionSheet<String>(
       context,
       (c) => [
-        const ListTile(
-          title: Text('サインして返したい書類は？',
-              style: TextStyle(fontWeight: FontWeight.w700)),
-        ),
+        const SheetTitle('サインして返したい書類は？'),
         ListTile(
           leading: const Icon(Icons.folder_outlined),
           title: const Text('ファイルから選ぶ'),
@@ -280,13 +277,12 @@ class _ShelfScreenState extends State<ShelfScreen> {
         ListTile(
           leading: const Icon(Icons.find_in_page_outlined),
           title: const Text('端末から探す'),
-          subtitle: const Text('フォルダの中のPDFを一覧します'),
           onTap: () => Navigator.pop(c, 'device'),
         ),
         ListTile(
-          leading: const Icon(Icons.description_outlined),
+          leading: const Icon(Icons.post_add_outlined),
           title: const Text('Word・Excel・PowerPointを入れる'),
-          subtitle: const Text('簡易表示です。元のレイアウトは再現されません'),
+          subtitle: const Text('元のレイアウトは再現されません'),
           onTap: () => Navigator.pop(c, 'office'),
         ),
         ListTile(
@@ -297,7 +293,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
         ListTile(
           leading: const Icon(Icons.article_outlined),
           title: const Text('WordからPDFを作る'),
-          subtitle: const Text('簡易変換です。表や段組は再現されません'),
+          subtitle: const Text('表や段組は再現されません'),
           onTap: () => Navigator.pop(c, 'docx'),
         ),
         ListTile(
@@ -308,7 +304,6 @@ class _ShelfScreenState extends State<ShelfScreen> {
         ListTile(
           leading: const Icon(Icons.note_add_outlined),
           title: const Text('白紙のPDFを作る'),
-          subtitle: const Text('大きさと罫線のスタイルが選べます'),
           onTap: () => Navigator.pop(c, 'blank'),
         ),
         const Divider(),
@@ -341,7 +336,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
       case 'about':
         await Navigator.push(
           context,
-          MaterialPageRoute(builder: (_) => AboutScreen(store: store)),
+          MaterialPageRoute(builder: (_) => const AboutScreen()),
         );
     }
   }
@@ -463,6 +458,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
             DropdownButton<String>(
               value: sizeName,
               isExpanded: true,
+              borderRadius: BorderRadius.circular(20),
               items: const [
                 DropdownMenuItem(value: 'A4', child: Text('A4')),
                 DropdownMenuItem(value: 'A5', child: Text('A5')),
@@ -536,7 +532,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
           onTap: () => Navigator.pop(c, BatchFormat.text),
         ),
         ListTile(
-          leading: const Icon(Icons.description_outlined),
+          leading: const Icon(Icons.article_outlined),
           title: const Text('Wordにする（簡易版）'),
           onTap: () => Navigator.pop(c, BatchFormat.word),
         ),
@@ -668,7 +664,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
         // Office 文書は結合・印つき保存の対象外（PDFにしてから使う）
         if (!doc.isOffice)
           ListTile(
-            leading: const Icon(Icons.check_circle_outline),
+            leading: const Icon(Icons.checklist),
             title: const Text('複数選ぶ（結合）'),
             onTap: () => Navigator.pop(c, 'select'),
           ),
@@ -694,9 +690,9 @@ class _ShelfScreenState extends State<ShelfScreen> {
         ),
         if (!doc.isOffice)
           ListTile(
-            leading: const Icon(Icons.save_alt),
+            leading: const Icon(Icons.save_outlined),
             title: const Text('ファイルとして保存（印つき）'),
-            subtitle: const Text('印を付けたPDFを本棚にもう1件置きます'),
+            subtitle: const Text('本棚にもう1件置きます'),
             onTap: () => Navigator.pop(c, 'savecopy'),
           ),
         if (doc.lastJobOutputs.isNotEmpty)
@@ -854,7 +850,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(
             children: [
-              Icon(failed ? Icons.error : Icons.check_circle,
+              Icon(failed ? Icons.error_outline : Icons.check_circle_outline,
                   size: 16, color: color),
               const SizedBox(width: 4),
               Expanded(
@@ -1285,7 +1281,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
           if (firstRun)
             const Padding(
               padding: EdgeInsets.fromLTRB(20, 8, 20, 24),
-              child: Text('「書く」「署名」を試せます。\n自分のPDFは、下の「開く」から入れられます。',
+              child: Text('自分のPDFは、下の「開く」から入れられます。',
                   style: TextStyle(
                       fontSize: 14, height: 1.6, color: AppColors.sub)),
             ),

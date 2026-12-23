@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'core.dart';
+import 'desk_parts.dart';
 import 'office.dart';
 import 'pdf_ops.dart';
 import 'services.dart';
@@ -81,8 +82,7 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
       builder: (c) => AlertDialog(
         title: const Text('PDFにしますか？'),
         content: const Text(
-            'テキスト主体の簡易変換です。元のレイアウト・色・フォント・画像・図形は再現されません。'
-            '作ったPDFは本棚に置かれ、署名や送信がそのまま使えます。'),
+            '文字が中心のPDFになります。レイアウトや画像は残りません。'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(c, false),
@@ -162,7 +162,7 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
                 subject: doc.title),
           ),
           IconButton(
-            icon: const Icon(Icons.picture_as_pdf),
+            icon: const Icon(Icons.picture_as_pdf_outlined),
             tooltip: 'PDFにする',
             onPressed: _converting ? null : _convertToPdf,
           ),
@@ -175,7 +175,7 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Text(
-              '簡易表示です（${doc.kindLabel}）。元のレイアウト・色・フォントは再現されません。',
+              '簡易表示です。元のレイアウトは再現されません。',
               style: const TextStyle(fontSize: 12, color: AppColors.sub),
             ),
           ),
@@ -251,8 +251,9 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
             Text('・', style: base)
           ,
           Expanded(
-            child: RichText(
-              text: TextSpan(
+            // 端末の「文字を大きく」に合わせるため Text を使う
+            child: Text.rich(
+              TextSpan(
                 style: base.copyWith(
                     color: Theme.of(context).colorScheme.onSurface),
                 children: [
@@ -288,8 +289,8 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
       spans.add(TextSpan(
         text: run.text.substring(idx, idx + q.length),
         style: style.copyWith(
-          backgroundColor: Colors.yellow.shade300,
-          color: Colors.black,
+          backgroundColor: AppColors.ink,
+          color: AppColors.paper,
         ),
       ));
       i = idx + q.length;
@@ -351,12 +352,12 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
       if (idx > i) spans.add(TextSpan(text: text.substring(i, idx)));
       spans.add(TextSpan(
         text: text.substring(idx, idx + q.length),
-        style: TextStyle(
-            backgroundColor: Colors.yellow.shade300, color: Colors.black),
+        style: const TextStyle(
+            backgroundColor: AppColors.ink, color: AppColors.paper),
       ));
       i = idx + q.length;
     }
-    return RichText(text: TextSpan(style: style, children: spans));
+    return Text.rich(TextSpan(style: style, children: spans));
   }
 
   // ---- PPTX ----
@@ -426,21 +427,12 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          child: Row(
-            children: [
-              for (var i = 0; i < content.sheets.length; i++)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(content.sheets[i].name),
-                    selected: i == _sheet,
-                    onSelected: (_) => setState(() => _sheet = i),
-                  ),
-                ),
-            ],
+        SizedBox(
+          width: double.infinity,
+          child: DeskTabs(
+            labels: [for (final s in content.sheets) s.name],
+            index: _sheet,
+            onChanged: (i) => setState(() => _sheet = i),
           ),
         ),
         if (sheet.truncated)
@@ -454,6 +446,7 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
             scrollDirection: Axis.vertical,
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
               child: _table(sheet.rows),
             ),
           ),

@@ -17,6 +17,17 @@ Future<T?> showActionSheet<T>(
       ),
     );
 
+/// シートの先頭に置く、何を選ぶのかの1行
+class SheetTitle extends StatelessWidget {
+  const SheetTitle(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+      title: Text(text, style: Theme.of(context).textTheme.titleMedium));
+}
+
 /// 「その他」の道具：毎回は使わないものだけを置く。
 /// よく使う4つ（書く・署名・ページ・送る）は ReaderBottomBar に出ている
 class ToolSheet extends StatelessWidget {
@@ -50,7 +61,7 @@ class ToolSheet extends StatelessWidget {
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          item(Icons.text_fields, '文字化', '画像の文字を、探したり写したりできるようにします', onOcr),
+          item(Icons.text_fields, '文字化', '画像の文字を探せるようにします', onOcr),
           item(Icons.swap_horiz, '変換', 'Word・テキスト・画像にします', onConvert),
           item(Icons.compress, '圧縮', null, onCompress),
           item(Icons.lock_outline, 'パスワード', null, onSecurity),
@@ -129,7 +140,7 @@ class ReadingSheet extends StatelessWidget {
               onTap: onTextMode,
             ),
             ListTile(
-              leading: Icon(speaking ? Icons.stop : Icons.volume_up_outlined),
+              leading: Icon(speaking ? Icons.stop_circle_outlined : Icons.volume_up_outlined),
               title: Text(speaking ? '読み上げを止める' : '読み上げ'),
               onTap: onReadAloud,
             ),
