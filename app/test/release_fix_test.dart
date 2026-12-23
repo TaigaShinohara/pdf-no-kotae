@@ -232,7 +232,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
 
     // 送信シートまで届く
-    expect(find.text('共有する（印を付けたまま送ります）'), findsOneWidget);
+    expect(find.text('共有する（印つき）'), findsOneWidget);
     expect(find.text('ファイルとして保存（印つき）'), findsOneWidget);
 
     // タイマーを残さず終わる

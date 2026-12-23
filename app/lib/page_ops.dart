@@ -9,6 +9,7 @@ import 'desk_parts.dart';
 import 'pdf_ops.dart';
 import 'services.dart';
 import 'theme.dart';
+import 'tool_sheet.dart';
 
 /// ページ操作の実行前確認に出す文面（UX-01）。
 /// 一緒に消える印がある時と、取り消せない時だけ、その旨を先に伝える。
@@ -322,25 +323,17 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
   }
 
   Future<void> _pageNumbers() async {
-    final position = await showDialog<PageNumberPosition>(
-      context: context,
-      builder: (c) => SimpleDialog(
-        title: const Text('ページ番号の位置'),
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(c, PageNumberPosition.bottomCenter),
-            child: const Text('下の真ん中'),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(c, PageNumberPosition.bottomRight),
-            child: const Text('下の右'),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(c, PageNumberPosition.bottomLeft),
-            child: const Text('下の左'),
-          ),
-        ],
-      ),
+    final position = await showActionSheet<PageNumberPosition>(
+      context,
+      (c) => [
+        const SheetTitle('ページ番号の位置'),
+        for (final (value, label) in const [
+          (PageNumberPosition.bottomCenter, '下の真ん中'),
+          (PageNumberPosition.bottomRight, '下の右'),
+          (PageNumberPosition.bottomLeft, '下の左'),
+        ])
+          ListTile(title: Text(label), onTap: () => Navigator.pop(c, value)),
+      ],
     );
     if (position == null) return;
     await _apply(
@@ -355,18 +348,13 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
       return;
     }
     const labels = ['確認済', '重要', '回覧', '済', '承認'];
-    final label = await showDialog<String>(
-      context: context,
-      builder: (c) => SimpleDialog(
-        title: const Text('スタンプを選ぶ'),
-        children: [
-          for (final l in labels)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(c, l),
-              child: Text(l),
-            ),
-        ],
-      ),
+    final label = await showActionSheet<String>(
+      context,
+      (c) => [
+        const SheetTitle('スタンプを選ぶ'),
+        for (final l in labels)
+          ListTile(title: Text(l), onTap: () => Navigator.pop(c, l)),
+      ],
     );
     if (label == null) return;
     final img = await PdfOps.renderStampImage(label);
@@ -377,7 +365,26 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     );
   }
 
-  Future<void> _onMenuSelected(String value) async {
+  Future<void> _openMenu() async {
+    final value = await showActionSheet<String>(
+      context,
+      (c) => [
+        for (final (id, label) in const [
+          ('insertBlank', '空白ページを挿入'),
+          ('insertImage', '画像を挿入'),
+          ('insertPdf', '別のPDFを挿入'),
+        ])
+          ListTile(title: Text(label), onTap: () => Navigator.pop(c, id)),
+        const Divider(),
+        for (final (id, label) in const [
+          ('watermark', '透かしを入れる'),
+          ('pageNumbers', 'ページ番号を入れる'),
+          ('stamp', 'スタンプを押す'),
+        ])
+          ListTile(title: Text(label), onTap: () => Navigator.pop(c, id)),
+      ],
+    );
+    if (!mounted) return;
     switch (value) {
       case 'insertBlank':
         await _insertBlank();
@@ -468,13 +475,13 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
                         label: '回転',
                         onTap: single == null ? null : _rotate),
                     InkBarButton(
-                        icon: Icons.arrow_back,
+                        icon: Icons.keyboard_double_arrow_left,
                         label: '前へ',
                         onTap: single == null || single == 0
                             ? null
                             : () => _move(-1)),
                     InkBarButton(
-                        icon: Icons.arrow_forward,
+                        icon: Icons.keyboard_double_arrow_right,
                         label: '後へ',
                         onTap: single == null || single >= doc.pageCount - 1
                             ? null
@@ -505,25 +512,12 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
         title: Text(
             _selected.isEmpty ? 'ページ' : '${_selected.length}ページ 選択中'),
         actions: [
-          PopupMenuButton<String>(
+          IconButton(
             icon: const Icon(Icons.more_vert),
             tooltip: '挿入と飾り付け',
-            enabled: !_busy,
-            onSelected: _onMenuSelected,
-            itemBuilder: (c) => const [
-              PopupMenuItem(
-                  value: 'insertBlank', child: Text('空白ページを挿入')),
-              PopupMenuItem(
-                  value: 'insertImage', child: Text('画像を挿入')),
-              PopupMenuItem(
-                  value: 'insertPdf', child: Text('別のPDFを挿入')),
-              PopupMenuDivider(),
-              PopupMenuItem(value: 'watermark', child: Text('透かしを入れる')),
-              PopupMenuItem(
-                  value: 'pageNumbers', child: Text('ページ番号を入れる')),
-              PopupMenuItem(value: 'stamp', child: Text('スタンプを押す')),
-            ],
+            onPressed: _busy ? null : _openMenu,
           ),
+          const SizedBox(width: 4),
         ],
       ),
       bottomNavigationBar: _busy ? null : _actionBar(),

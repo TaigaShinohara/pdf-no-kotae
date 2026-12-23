@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
 
-import 'core.dart';
 
 /// アプリの表示バージョン（pubspec.yaml の version と揃える）
-const String appVersionLabel = '1.8.1';
+const String appVersionLabel = '1.8.2';
 
 /// プライバシーポリシーの全文（C-3）。
 /// 正本は docs/PRIVACY_POLICY.md と同じ文面を保つこと。
@@ -39,9 +38,7 @@ const String privacyPolicyText = '''
 /// 設定・情報画面（C-4）：バージョン、データの置き場所、
 /// プライバシー、使い方、ライセンスの置き場。
 class AboutScreen extends StatelessWidget {
-  const AboutScreen({super.key, required this.store});
-
-  final LibraryStore store;
+  const AboutScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -56,13 +53,10 @@ class AboutScreen extends StatelessWidget {
           ),
           const Divider(height: 1),
           ListTile(
-            leading: const Icon(Icons.folder_outlined),
+            leading: const Icon(Icons.smartphone),
             title: const Text('データの置き場所'),
-            subtitle: Text(
-                '開いたPDFは、この端末のアプリ専用の場所にコピーして保存します。\n'
-                '場所：${store.baseDir.path}\n'
-                '元のファイルは変わりません。編集や印はアプリ内のコピーに保存され、'
-                '「送る」「ファイルとして保存」で外に出せます。'),
+            subtitle: const Text(
+                '端末の中です。元のPDFは変わりません。'),
           ),
           ListTile(
             leading: const Icon(Icons.privacy_tip_outlined),
@@ -78,15 +72,15 @@ class AboutScreen extends StatelessWidget {
           const ListTile(
             leading: Icon(Icons.help_outline),
             title: Text('使い方'),
-            subtitle: Text('・本棚の文書をタップすると、続きから読めます\n'
-                '・読む画面をタップすると、道具が出たり隠れたりします\n'
-                '・文書を長押しすると、名前変更・フォルダ・保存・削除ができます\n'
-                '・他のアプリからPDFを共有すると、本棚に追加されます'),
+            subtitle: Text('・本棚の文書に触ると、続きから読めます\n'
+                '・読む画面に触ると、道具が出ます\n'
+                '・長押しで、名前の変更や削除ができます\n'
+                '・他のアプリの「共有」からも入れられます'),
           ),
           ListTile(
-            leading: const Icon(Icons.description_outlined),
+            leading: const Icon(Icons.copyright),
             title: const Text('ライセンス'),
-            subtitle: const Text('使っている部品（オープンソース）の表示'),
+            subtitle: const Text('使っているオープンソースの一覧'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => showLicensePage(
               context: context,

@@ -119,9 +119,7 @@ class _DeviceScanScreenState extends State<DeviceScanScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         const Text(
-                          '端末の中にあるPDFを探します。\n'
-                          'まず、探すフォルダを選んでください（例：ダウンロード）。\n'
-                          '選んだフォルダの中だけを探し、外へは送りません。',
+                          'PDFを探すフォルダを選んでください。',
                           textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: 16),
@@ -177,7 +175,7 @@ class _DeviceScanScreenState extends State<DeviceScanScreen> {
                                       '${date.year}/${date.month}/${date.day}',
                                     if (inShelf) '本棚にあります',
                                   ].join(' ・ ')),
-                                  secondary: const Icon(Icons.picture_as_pdf),
+                                  secondary: const Icon(Icons.description_outlined),
                                 );
                               },
                             ),

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 起動した瞬間から机の色にする。値は lib/theme.dart の AppColors.desk -->
+    <color name="desk">#E4E7E9</color>
+</resources>
