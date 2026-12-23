@@ -1,7 +1,7 @@
 # ストア掲載素材（叩き台）— PDFのこたえ
 
 C-2 の成果物。Google Play 提出時にそのまま転記できる形の叩き台。
-スクリーンショットは現時点では golden 画像（フォント代替環境）を仮置きしている。
+スクリーンショットは、v1.8.3の画面をエミュレータで撮ったもの。
 **提出前に実機で撮り直すこと**（screenshots/README.md 参照）。
 
 ## 改訂 v2（2026-12-04、需要調査 USER_RESEARCH_v1.md に基づく）
@@ -63,5 +63,5 @@ PDFのこたえ
 ## 素材ファイル
 - icon-512.png：ストア用アイコン（512×512）
 - feature-graphic.png：フィーチャーグラフィック（1024×500）。書き出しは `design/icon/feature_graphic.py`
-- screenshots/：仮置き（golden）。提出前に実機で撮り直す
+- screenshots/：4場面（1080×1920、エミュレータで撮影）。提出前に実機で撮り直す
 - app-release.aab：Play 提出用バンドル（ビルド後に配置）
