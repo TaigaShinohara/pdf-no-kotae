@@ -9,20 +9,17 @@ import 'pdf_ops.dart';
 import 'services.dart';
 
 /// ページ操作の実行前確認に出す文面（UX-01）。
-/// 注釈がある文書では「注釈は消えます」を実行前に伝える。
-/// 取り消し不能な操作はその旨も先に書く。
+/// 一緒に消える印がある時と、取り消せない時だけ、その旨を先に伝える。
 String pageOpConfirmMessage({
   required String actionDescription,
-  required int annotationCount,
+  int lostAnnotationCount = 0,
   bool irreversible = false,
-}) {
-  final lines = <String>[actionDescription];
-  if (irreversible) lines.add('この操作は取り消せません。');
-  if (annotationCount > 0) {
-    lines.add('この操作をすると、この文書の注釈（$annotationCount件）はすべて消えます。');
-  }
-  return lines.join('\n');
-}
+}) =>
+    [
+      actionDescription,
+      if (lostAnnotationCount > 0) 'このページに付けた印（$lostAnnotationCount件）も消えます。',
+      if (irreversible) 'この操作は取り消せません。',
+    ].join('\n');
 
 /// ページ操作画面：サムネイル一覧から選んで 回転／削除／並べ替え／抽出
 class PageOpsScreen extends StatefulWidget {
@@ -73,6 +70,7 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     required String title,
     required String actionLabel,
     required String actionDescription,
+    int lostAnnotationCount = 0,
     bool irreversible = false,
   }) async {
     final ok = await showDialog<bool>(
@@ -81,7 +79,7 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
         title: Text(title),
         content: Text(pageOpConfirmMessage(
           actionDescription: actionDescription,
-          annotationCount: doc.annotations.length,
+          lostAnnotationCount: lostAnnotationCount,
           irreversible: irreversible,
         )),
         actions: [
@@ -97,37 +95,59 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     return ok == true;
   }
 
-  Future<void> _apply(Future<List<int>> Function(List<int>) op,
-      {bool clearAnnotations = true}) async {
-    final hadAnnotations = doc.annotations.isNotEmpty;
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// 文書を書き換える。[pageMap] は元のページ番号→新しい番号（消えたら null）。
+  /// 印・しおり・文字化の結果も、同じページに付いたまま移す。
+  Future<bool> _apply(Future<List<int>> Function(List<int>) op,
+      {int? Function(int old)? pageMap, VoidCallback? onApplied}) async {
     setState(() => _busy = true);
     try {
-      final out = await op(await _bytes());
-      // v1.5.0：書き込み途中の失敗で元のPDFを壊さないよう原子的に差し替える
-      await writeFileAtomically(File(path), out);
+      final out = (await store.rewriteFile(doc, op))!;
       final info = await PdfOps.info(out, password: widget.password);
       doc.pageCount = info.pageCount;
-      if (doc.lastPage >= doc.pageCount) {
-        doc.lastPage = (doc.pageCount - 1).clamp(0, 1 << 30);
+      if (pageMap != null) {
+        doc.remapPages(pageMap);
+        await _remapTexts(out, pageMap);
       }
-      if (clearAnnotations) doc.annotations = [];
+      onApplied?.call();
+      doc.lastPage = doc.lastPage.clamp(0, doc.pageCount - 1);
       await store.save();
       _selected.clear();
       _thumbs.clear(); // ページ構成が変わったのでサムネイルを作り直す
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(hadAnnotations && clearAnnotations
-                ? 'ページ操作を保存しました（注釈は消えました）'
-                : 'ページ操作を保存しました')));
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(friendlyErrorMessage('ページ操作を保存する'))));
-      }
+      _toast('保存しました');
+      return true;
+    } catch (_) {
+      _toast(friendlyErrorMessage('保存できませんでした'));
+      return false;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// 文字のデータ（検索・読み上げ用）を新しい並びに合わせる。
+  /// 文字化（OCR）の結果は作り直しに時間がかかるため、捨てずに移す。
+  Future<void> _remapTexts(
+      List<int> out, int? Function(int old) pageMap) async {
+    final old = await store.loadTexts(doc.id);
+    if (old.isEmpty) return;
+    final moved = <int, String>{
+      for (final e in old.entries) ?pageMap(e.key): e.value
+    };
+    if (moved.length < doc.pageCount) {
+      // 新しく入ったページの文字を足す
+      final fresh =
+          await PdfOps.extractTextsIsolated(out, password: widget.password);
+      for (final e in fresh.entries) {
+        moved.putIfAbsent(e.key, () => e.value);
+      }
+    }
+    await store.saveTexts(doc.id, moved);
   }
 
   Future<void> _rotate() async {
@@ -138,26 +158,37 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
       actionDescription: '選択したページを右へ90°回します。',
     );
     if (!ok) return;
-    await _apply((b) => PdfOps.rotatePage(b, _selected.first,
-        password: widget.password));
+    final page = _selected.first;
+    await _apply(
+      (b) => PdfOps.rotatePage(b, page, password: widget.password),
+      onApplied: () => doc.annotations = [
+        for (final a in doc.annotations) a.page == page ? a.rotatedRight() : a
+      ],
+    );
   }
 
   Future<void> _delete() async {
     if (_selected.isEmpty) return;
     if (_selected.length >= doc.pageCount) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('全部のページは消せません')));
+      _toast('全部のページは消せません');
       return;
     }
     final ok = await _confirmOp(
       title: 'ページを消しますか？',
       actionLabel: '消す',
       actionDescription: '選択した${_selected.length}ページを消します。',
+      lostAnnotationCount:
+          doc.annotations.where((a) => _selected.contains(a.page)).length,
       irreversible: true,
     );
     if (!ok) return;
+    final gone = {..._selected};
     await _apply(
-        (b) => PdfOps.deletePages(b, _selected, password: widget.password));
+      (b) => PdfOps.deletePages(b, gone, password: widget.password),
+      pageMap: (old) => gone.contains(old)
+          ? null
+          : old - gone.where((g) => g < old).length,
+    );
   }
 
   Future<void> _move(int delta) async {
@@ -174,8 +205,11 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     final order = List<int>.generate(doc.pageCount, (i) => i);
     order.removeAt(cur);
     order.insert(next, cur);
-    await _apply((b) => PdfOps.reorderPages(b, order, password: widget.password));
-    setState(() => _selected.add(next));
+    final moved = await _apply(
+      (b) => PdfOps.reorderPages(b, order, password: widget.password),
+      pageMap: order.indexOf,
+    );
+    if (moved && mounted) setState(() => _selected.add(next));
   }
 
   /// 挿入位置：選択中ページの直後（未選択なら末尾）
@@ -183,7 +217,13 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
       _selected.isEmpty ? doc.pageCount : _selected.reduce((a, b) => a > b ? a : b) + 1;
 
   // ---------- ページ挿入（F26） ----------
-  // 挿入は文書を作り直すため注釈が消える。実行前に確認する（UX-01と同じ形）。
+
+  /// [at] の位置に、増えた枚数だけページが入った時の付け替え。
+  /// 枚数は書き換え後に決まる（別PDFの挿入）ため、保存後のページ数から求める
+  int? Function(int) _shiftFrom(int at) {
+    final before = doc.pageCount;
+    return (old) => old < at ? old : old + doc.pageCount - before;
+  }
 
   Future<void> _insertBlank() async {
     final at = _insertIndex;
@@ -194,7 +234,7 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     );
     if (!ok) return;
     await _apply((b) => PdfOps.insertBlankPages(b, at,
-        password: widget.password));
+        password: widget.password), pageMap: _shiftFrom(at));
   }
 
   Future<void> _insertImages() async {
@@ -203,7 +243,10 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     if (result == null) return;
     final images = <List<int>>[];
     for (final f in result.files) {
-      if (f.path != null) images.add(await File(f.path!).readAsBytes());
+      if (f.path == null) continue;
+      final file = File(f.path!);
+      images.add(await file.readAsBytes());
+      await deleteTempCopy(file);
     }
     if (images.isEmpty || !mounted) return;
     final at = _insertIndex;
@@ -214,7 +257,7 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     );
     if (!ok) return;
     await _apply((b) => PdfOps.insertImagePages(b, images, at,
-        password: widget.password));
+        password: widget.password), pageMap: _shiftFrom(at));
   }
 
   Future<void> _insertPdf() async {
@@ -226,12 +269,11 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     if (result == null || result.files.isEmpty) return;
     final pathPicked = result.files.first.path;
     if (pathPicked == null) return;
-    final otherBytes = await File(pathPicked).readAsBytes();
+    final picked = File(pathPicked);
+    final otherBytes = await picked.readAsBytes();
+    await deleteTempCopy(picked);
     if (await PdfOps.needsPassword(otherBytes)) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('パスワード付きのPDFは挿入できません')));
-      }
+      _toast('パスワード付きのPDFは挿入できません');
       return;
     }
     if (!mounted) return;
@@ -243,11 +285,10 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     );
     if (!ok) return;
     await _apply((b) => PdfOps.insertPdfPages(b, otherBytes, at,
-        password: widget.password));
+        password: widget.password), pageMap: _shiftFrom(at));
   }
 
   // ---------- 飾り付け（F28 透かし／F29 ページ番号／F30 スタンプ） ----------
-  // ページ構成は変わらないので注釈は消えない（clearAnnotations: false）。
 
   Future<void> _watermark() async {
     final ctrl = TextEditingController();
@@ -275,7 +316,6 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     final img = await PdfOps.renderWatermarkImage(text);
     await _apply(
       (b) => PdfOps.addWatermark(b, img.png, password: widget.password),
-      clearAnnotations: false,
     );
   }
 
@@ -304,14 +344,12 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     await _apply(
       (b) => PdfOps.addPageNumbers(b,
           position: position, password: widget.password),
-      clearAnnotations: false,
     );
   }
 
   Future<void> _stamp() async {
     if (_selected.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('スタンプを押すページを先に選んでください')));
+      _toast('スタンプを押すページを先に選んでください');
       return;
     }
     const labels = ['確認済', '重要', '回覧', '済', '承認'];
@@ -334,7 +372,6 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     await _apply(
       (b) => PdfOps.stampOnPages(b, img.png, targets,
           password: widget.password),
-      clearAnnotations: false,
     );
   }
 
@@ -363,18 +400,24 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
       final out = await PdfOps.extractPages(await _bytes(), pages,
           password: widget.password);
       final nd = await store.registerBytes(out, '${doc.title}（抜き出し）');
-      final info = await PdfOps.info(out);
-      nd.pageCount = info.pageCount;
+      nd.pageCount = pages.length;
+      // 印と文字化の結果も、抜き出した側に写す
+      int? toNew(int old) => pages.contains(old) ? pages.indexOf(old) : null;
+      nd.annotations = [
+        for (final a in doc.annotations)
+          if (toNew(a.page) case final page?) a.withPage(page)
+      ];
+      if (doc.ocrDone) {
+        final texts = await store.loadTexts(doc.id);
+        await store.saveTexts(nd.id, {
+          for (final e in texts.entries) ?toNew(e.key): e.value,
+        });
+        nd.ocrDone = true;
+      }
       await store.save();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('抜き出したPDFを本棚に置きました')));
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(friendlyErrorMessage('抜き出し'))));
-      }
+      _toast('抜き出したPDFを本棚に置きました');
+    } catch (_) {
+      _toast(friendlyErrorMessage('抜き出せませんでした'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -449,13 +492,17 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    // 書き換えの途中で戻ると、読む画面が古い内容を開いてしまう
+    return PopScope(
+      canPop: !_busy,
+      child: Scaffold(
       appBar: AppBar(
         title: Text('ページ操作（${_selected.length}件 選択中）'),
         actions: [
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert),
             tooltip: '挿入と飾り付け',
+            enabled: !_busy,
             onSelected: _onMenuSelected,
             itemBuilder: (c) => const [
               PopupMenuItem(
@@ -520,6 +567,7 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
                 );
               },
             ),
+      ),
     );
   }
 }

@@ -1,5 +1,20 @@
 import 'package:flutter/material.dart';
 
+/// 下から出す選択肢のシート。
+/// 小さい画面や横向きでも、最後の項目まで必ずスクロールで届く。
+Future<T?> showActionSheet<T>(
+        BuildContext context, List<Widget> Function(BuildContext c) items) =>
+    showModalBottomSheet<T>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (c) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: items(c)),
+        ),
+      ),
+    );
+
 /// ツールシートの操作コールバック群
 class ToolActions {
   const ToolActions({
@@ -105,7 +120,7 @@ class ToolSheet extends StatelessWidget {
     }
 
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
         child: Column(
           mainAxisSize: MainAxisSize.min,

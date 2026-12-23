@@ -14,6 +14,7 @@ import 'doc_convert.dart';
 import 'office.dart';
 import 'pdf_ops.dart';
 import 'services.dart';
+import 'tool_sheet.dart';
 
 final _thumbCache = <String, Future<List<int>?>>{};
 
@@ -76,6 +77,19 @@ class _ShelfScreenState extends State<ShelfScreen> {
 
   LibraryStore get store => widget.store;
 
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// 選んだ順の文書（結合はこの順につながる）
+  List<PdfDoc> get _selectedDocs => [
+        for (final id in _selected)
+          if (store.byId(id) case final d? when !d.isOffice) d
+      ];
+
   List<PdfDoc> get _visibleDocs {
     var docs = store.recentDocs;
     if (_query.isNotEmpty) {
@@ -108,29 +122,34 @@ class _ShelfScreenState extends State<ShelfScreen> {
   /// Office 文書は元の形式のまま取り込み、簡易ビューアで開く。v1.7.0）
   Future<PdfDoc?> _importPicked(PlatformFile f) async {
     if (f.path == null) return null;
+    final file = File(f.path!);
     final kind = officeKindOfFileName(f.name);
     if (kind == 'legacy') {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text(legacyOfficeMessage)));
-      }
+      _toast(legacyOfficeMessage);
       return null;
     }
-    if (kind != null) {
-      final doc = await store.importOfficeFile(File(f.path!), kind: kind);
-      if (mounted) setState(() {});
-      return doc;
-    }
-    final doc = await store.importFile(File(f.path!));
     try {
-      final bytes = await File(store.filePathOf(doc)).readAsBytes();
-      final info = await PdfOps.info(bytes);
-      doc.pageCount = info.pageCount;
+      if (kind != null) {
+        final doc = await store.importOfficeFile(file, kind: kind);
+        await deleteTempCopy(file);
+        if (mounted) setState(() {});
+        return doc;
+      }
+      final doc = await store.importFile(file);
+      await deleteTempCopy(file);
+      try {
+        final bytes = await File(store.filePathOf(doc)).readAsBytes();
+        final info = await PdfOps.info(bytes);
+        doc.pageCount = info.pageCount;
+      } catch (_) {
+        doc.pageCount = 0; // パスワード付き等は開く時に聞く
+      }
+      await store.save();
+      return doc;
     } catch (_) {
-      doc.pageCount = 0; // パスワード付き等は開く時に聞く
+      _toast(friendlyErrorMessage('「${f.name}」を取り込めませんでした'));
+      return null;
     }
-    await store.save();
-    return doc;
   }
 
   /// ファイル選択で選べる拡張子（PDF＋Office。旧形式は案内を出すため含む）
@@ -190,32 +209,28 @@ class _ShelfScreenState extends State<ShelfScreen> {
   /// 既存の署名・送信機能へつなぐだけで、導線そのものは置き換えない
   Future<void> _startSignFlow() async {
     final recent = store.recentDocs.take(5).toList();
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (c) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const ListTile(
-              title: Text('サインして返したい書類は？',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-            ListTile(
-              leading: const Icon(Icons.folder_open),
-              title: const Text('ファイルから選ぶ'),
-              onTap: () => Navigator.pop(c, 'file'),
-            ),
-            for (final d in recent)
-              ListTile(
-                leading: const Icon(Icons.picture_as_pdf),
-                title: Text(d.title,
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle:
-                    d.pageCount > 0 ? Text('${d.pageCount}ページ') : null,
-                onTap: () => Navigator.pop(c, 'doc:${d.id}'),
-              ),
-          ]),
+    final choice = await showActionSheet<String>(
+      context,
+      (c) => [
+        const ListTile(
+          title: Text('サインして返したい書類は？',
+              style: TextStyle(fontWeight: FontWeight.bold)),
         ),
-      ),
+        ListTile(
+          leading: const Icon(Icons.folder_open),
+          title: const Text('ファイルから選ぶ'),
+          onTap: () => Navigator.pop(c, 'file'),
+        ),
+        for (final d in recent)
+          ListTile(
+            leading: const Icon(Icons.picture_as_pdf),
+            title: Text(d.title,
+                maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle:
+                d.pageCount > 0 ? Text('${d.pageCount}ページ') : null,
+            onTap: () => Navigator.pop(c, 'doc:${d.id}'),
+          ),
+      ],
     );
     if (choice == null || !mounted) return;
     if (choice == 'file') {
@@ -247,63 +262,60 @@ class _ShelfScreenState extends State<ShelfScreen> {
         .where((f) => f.path != null)
         .map((f) => File(f.path!))
         .toList();
-    if (files.isNotEmpty) await widget.onImportImages(files);
+    if (files.isEmpty) return;
+    await _withProgress(() => widget.onImportImages(files));
   }
 
   Future<void> _openMenu() async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (c) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            ListTile(
-              leading: const Icon(Icons.picture_as_pdf),
-              title: const Text('PDFを開く'),
-              onTap: () => Navigator.pop(c, 'pdf'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.find_in_page),
-              title: const Text('端末から探す'),
-              subtitle: const Text('フォルダの中のPDFを一覧して取り込みます'),
-              onTap: () => Navigator.pop(c, 'device'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.description),
-              title: const Text('Word／Excel／PowerPointを開く（簡易表示）'),
-              subtitle: const Text('元のレイアウトは再現されません。読むだけならそのまま開けます'),
-              onTap: () => Navigator.pop(c, 'office'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.document_scanner),
-              title: const Text('スキャンしてPDFを作る'),
-              subtitle: const Text('紙をカメラで撮ってPDFにします'),
-              onTap: () => Navigator.pop(c, 'scan'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.image),
-              title: const Text('画像からPDFを作る'),
-              onTap: () => Navigator.pop(c, 'images'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.description),
-              title: const Text('WordからPDFを作る'),
-              subtitle: const Text('簡易変換です。表や段組は再現されません'),
-              onTap: () => Navigator.pop(c, 'docx'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.text_snippet),
-              title: const Text('テキストからPDFを作る'),
-              onTap: () => Navigator.pop(c, 'text'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.note_add),
-              title: const Text('白紙のPDFを作る'),
-              subtitle: const Text('大きさと罫線のスタイルが選べます'),
-              onTap: () => Navigator.pop(c, 'blank'),
-            ),
-          ]),
+    final choice = await showActionSheet<String>(
+      context,
+      (c) => [
+        ListTile(
+          leading: const Icon(Icons.picture_as_pdf),
+          title: const Text('PDFを開く'),
+          onTap: () => Navigator.pop(c, 'pdf'),
         ),
-      ),
+        ListTile(
+          leading: const Icon(Icons.find_in_page),
+          title: const Text('端末から探す'),
+          subtitle: const Text('フォルダの中のPDFを一覧して取り込みます'),
+          onTap: () => Navigator.pop(c, 'device'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.description),
+          title: const Text('Word／Excel／PowerPointを開く（簡易表示）'),
+          subtitle: const Text('元のレイアウトは再現されません。読むだけならそのまま開けます'),
+          onTap: () => Navigator.pop(c, 'office'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.document_scanner),
+          title: const Text('スキャンしてPDFを作る'),
+          subtitle: const Text('紙をカメラで撮ってPDFにします'),
+          onTap: () => Navigator.pop(c, 'scan'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.image),
+          title: const Text('画像からPDFを作る'),
+          onTap: () => Navigator.pop(c, 'images'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.description),
+          title: const Text('WordからPDFを作る'),
+          subtitle: const Text('簡易変換です。表や段組は再現されません'),
+          onTap: () => Navigator.pop(c, 'docx'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.text_snippet),
+          title: const Text('テキストからPDFを作る'),
+          onTap: () => Navigator.pop(c, 'text'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.note_add),
+          title: const Text('白紙のPDFを作る'),
+          subtitle: const Text('大きさと罫線のスタイルが選べます'),
+          onTap: () => Navigator.pop(c, 'blank'),
+        ),
+      ],
     );
     switch (choice) {
       case 'pdf':
@@ -349,8 +361,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
     } catch (_) {
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(friendlyErrorMessage('PDFを作る'))));
+        _toast(friendlyErrorMessage('PDFを作れませんでした'));
       }
       return null;
     }
@@ -364,6 +375,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
       final doc = await store.importFile(file,
           title: 'スキャン ${DateTime.now().month}/${DateTime.now().day}',
           fromScan: true);
+      await deleteTempCopy(file);
       final bytes = await File(store.filePathOf(doc)).readAsBytes();
       try {
         final info = await PdfOps.info(bytes);
@@ -375,10 +387,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
       if (mounted) setState(() {});
       return doc;
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(friendlyErrorMessage('スキャン'))));
-      }
+      _toast(friendlyErrorMessage('スキャンできませんでした'));
       return null;
     }
   }
@@ -444,6 +453,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
       builder: (c) => StatefulBuilder(
         builder: (c, setDialogState) => AlertDialog(
           title: const Text('白紙のPDFを作る'),
+          scrollable: true,
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             DropdownButton<String>(
               value: sizeName,
@@ -461,7 +471,8 @@ class _ShelfScreenState extends State<ShelfScreen> {
               title: const Text('横向き'),
             ),
             const SizedBox(height: 4),
-            Row(
+            Wrap(
+              spacing: 8,
               children: [
                 ChoiceChip(
                   label: const Text('無地'),
@@ -469,14 +480,12 @@ class _ShelfScreenState extends State<ShelfScreen> {
                   onSelected: (_) =>
                       setDialogState(() => style = BlankPageStyle.plain),
                 ),
-                const SizedBox(width: 8),
                 ChoiceChip(
                   label: const Text('横線'),
                   selected: style == BlankPageStyle.lined,
                   onSelected: (_) =>
                       setDialogState(() => style = BlankPageStyle.lined),
                 ),
-                const SizedBox(width: 8),
                 ChoiceChip(
                   label: const Text('方眼'),
                   selected: style == BlankPageStyle.grid,
@@ -513,32 +522,28 @@ class _ShelfScreenState extends State<ShelfScreen> {
 
   /// 一括変換（F38）：選択中の文書を同じ形式へまとめて変換する
   Future<void> _batchConvert() async {
-    final format = await showModalBottomSheet<BatchFormat>(
-      context: context,
-      builder: (c) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-            leading: const Icon(Icons.text_snippet),
-            title: const Text('テキストにする'),
-            onTap: () => Navigator.pop(c, BatchFormat.text),
-          ),
-          ListTile(
-            leading: const Icon(Icons.description),
-            title: const Text('Wordにする（簡易版）'),
-            onTap: () => Navigator.pop(c, BatchFormat.word),
-          ),
-          ListTile(
-            leading: const Icon(Icons.image),
-            title: const Text('画像にする（ページごと）'),
-            onTap: () => Navigator.pop(c, BatchFormat.images),
-          ),
-        ]),
-      ),
+    final format = await showActionSheet<BatchFormat>(
+      context,
+      (c) => [
+        ListTile(
+          leading: const Icon(Icons.text_snippet),
+          title: const Text('テキストにする'),
+          onTap: () => Navigator.pop(c, BatchFormat.text),
+        ),
+        ListTile(
+          leading: const Icon(Icons.description),
+          title: const Text('Wordにする（簡易版）'),
+          onTap: () => Navigator.pop(c, BatchFormat.word),
+        ),
+        ListTile(
+          leading: const Icon(Icons.image),
+          title: const Text('画像にする（ページごと）'),
+          onTap: () => Navigator.pop(c, BatchFormat.images),
+        ),
+      ],
     );
     if (format == null) return;
-    final targets = store.docs
-        .where((d) => _selected.contains(d.id) && !d.isOffice)
-        .toList();
+    final targets = _selectedDocs;
     if (targets.isEmpty) return;
     final progress = ValueNotifier<String>('0 / ${targets.length}');
     showDialog<void>(
@@ -583,88 +588,124 @@ class _ShelfScreenState extends State<ShelfScreen> {
   }
 
   Future<void> _mergeSelected() async {
-    final targets = store.docs
-        .where((d) => _selected.contains(d.id) && !d.isOffice)
-        .toList();
+    final targets = _selectedDocs;
     if (targets.length < 2) return;
     try {
       // v1.5.0：ファイル読み込みも try の中へ（欠けたファイルで
       // 未処理の例外にならないように）
       final sources = <List<int>>[];
+      final marks = <Annotation>[];
+      var offset = 0;
       for (final d in targets) {
-        sources.add(await File(store.filePathOf(d)).readAsBytes());
+        final bytes = await File(store.filePathOf(d)).readAsBytes();
+        if (await PdfOps.needsPassword(bytes)) {
+          _toast('「${d.title}」はパスワード付きのため結合できません');
+          return;
+        }
+        sources.add(bytes);
+        // 付けた印も、結合後のページ番号に直して引き継ぐ
+        marks.addAll(d.annotations.map((a) => a.withPage(a.page + offset)));
+        offset += (await PdfOps.info(bytes)).pageCount;
       }
       final merged = await PdfOps.merge(sources);
-      final doc = await store.registerBytes(
-          merged, '${targets.first.title} ほか（結合）');
-      final info = await PdfOps.info(merged);
-      doc.pageCount = info.pageCount;
+      final doc =
+          await store.registerBytes(merged, '${targets.first.title} ほか（結合）');
+      doc.pageCount = offset;
+      doc.annotations = marks;
       await store.save();
-      setState(() => _selected.clear());
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('結合したPDFを本棚に置きました')));
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('結合できませんでした（パスワード付きPDFは結合できません）')));
-      }
+      if (mounted) setState(() => _selected.clear());
+      _toast('結合したPDFを本棚に置きました');
+    } catch (_) {
+      _toast(friendlyErrorMessage('結合できませんでした'));
     }
   }
 
-  Future<void> _docMenu(PdfDoc doc) async {
-    final action = await showModalBottomSheet<String>(
+  /// 印を付けた状態の中身。パスワード付きの時は聞く（やめたら null）
+  Future<List<int>?> _markedBytes(PdfDoc doc) async {
+    final bytes = await File(store.filePathOf(doc)).readAsBytes();
+    if (doc.annotations.isEmpty) return bytes;
+    String? password;
+    if (await PdfOps.needsPassword(bytes)) {
+      password = await _askPassword();
+      if (password == null) return null;
+      if (!await PdfOps.checkPassword(bytes, password)) {
+        _toast('パスワードが違います');
+        return null;
+      }
+    }
+    return PdfOps.applyStandardAnnotations(bytes, doc.annotations,
+        password: password);
+  }
+
+  Future<String?> _askPassword() {
+    final ctrl = TextEditingController();
+    return showDialog<String>(
       context: context,
-      builder: (c) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          // Office 文書は結合・印つき保存の対象外（PDFにしてから使う）
-          if (!doc.isOffice)
-            ListTile(
-              leading: const Icon(Icons.check_circle_outline),
-              title: const Text('複数選ぶ（結合）'),
-              onTap: () => Navigator.pop(c, 'select'),
-            ),
-          ListTile(
-            leading: Icon(doc.favorite ? Icons.star : Icons.star_border),
-            title: Text(doc.favorite ? 'お気に入りから外す' : 'お気に入りにする'),
-            onTap: () => Navigator.pop(c, 'fav'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.drive_file_rename_outline),
-            title: const Text('名前を変える'),
-            onTap: () => Navigator.pop(c, 'rename'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.folder),
-            title: const Text('フォルダを決める'),
-            onTap: () => Navigator.pop(c, 'folder'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.share),
-            title: const Text('共有する'),
-            onTap: () => Navigator.pop(c, 'share'),
-          ),
-          if (!doc.isOffice)
-            ListTile(
-              leading: const Icon(Icons.save_alt),
-              title: const Text('ファイルとして保存（印つき）'),
-              subtitle: const Text('印を付けたPDFを本棚にもう1件置きます'),
-              onTap: () => Navigator.pop(c, 'savecopy'),
-            ),
-          if (doc.lastJobOutputs.isNotEmpty)
-            ListTile(
-              leading: const Icon(Icons.output),
-              title: const Text('変換したファイルを送る'),
-              onTap: () => Navigator.pop(c, 'sendoutputs'),
-            ),
-          ListTile(
-            leading: const Icon(Icons.delete, color: Colors.red),
-            title: const Text('消す', style: TextStyle(color: Colors.red)),
-            onTap: () => Navigator.pop(c, 'delete'),
-          ),
-        ]),
+      builder: (c) => AlertDialog(
+        title: const Text('パスワード'),
+        content:
+            TextField(controller: ctrl, autofocus: true, obscureText: true),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c), child: const Text('やめる')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, ctrl.text),
+              child: const Text('決める')),
+        ],
       ),
+    );
+  }
+
+  Future<void> _docMenu(PdfDoc doc) async {
+    final action = await showActionSheet<String>(
+      context,
+      (c) => [
+        // Office 文書は結合・印つき保存の対象外（PDFにしてから使う）
+        if (!doc.isOffice)
+          ListTile(
+            leading: const Icon(Icons.check_circle_outline),
+            title: const Text('複数選ぶ（結合）'),
+            onTap: () => Navigator.pop(c, 'select'),
+          ),
+        ListTile(
+          leading: Icon(doc.favorite ? Icons.star : Icons.star_border),
+          title: Text(doc.favorite ? 'お気に入りから外す' : 'お気に入りにする'),
+          onTap: () => Navigator.pop(c, 'fav'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.drive_file_rename_outline),
+          title: const Text('名前を変える'),
+          onTap: () => Navigator.pop(c, 'rename'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.folder),
+          title: const Text('フォルダを決める'),
+          onTap: () => Navigator.pop(c, 'folder'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.share),
+          title: const Text('共有する'),
+          onTap: () => Navigator.pop(c, 'share'),
+        ),
+        if (!doc.isOffice)
+          ListTile(
+            leading: const Icon(Icons.save_alt),
+            title: const Text('ファイルとして保存（印つき）'),
+            subtitle: const Text('印を付けたPDFを本棚にもう1件置きます'),
+            onTap: () => Navigator.pop(c, 'savecopy'),
+          ),
+        if (doc.lastJobOutputs.isNotEmpty)
+          ListTile(
+            leading: const Icon(Icons.output),
+            title: const Text('変換したファイルを送る'),
+            onTap: () => Navigator.pop(c, 'sendoutputs'),
+          ),
+        ListTile(
+          leading: const Icon(Icons.delete, color: Colors.red),
+          title: const Text('消す', style: TextStyle(color: Colors.red)),
+          onTap: () => Navigator.pop(c, 'delete'),
+        ),
+      ],
     );
     switch (action) {
       case 'select':
@@ -716,30 +757,31 @@ class _ShelfScreenState extends State<ShelfScreen> {
           await store.save();
         }
       case 'share':
-        await Share.shareXFiles([XFile(store.filePathOf(doc))],
-            subject: doc.title);
+        try {
+          final out = doc.isOffice
+              ? await File(store.filePathOf(doc)).readAsBytes()
+              : await _markedBytes(doc);
+          if (out == null) return;
+          final ext = doc.isOffice ? doc.kind : 'pdf';
+          final file =
+              await store.exportFile(doc, '${safeFileName(doc.title)}.$ext');
+          await file.writeAsBytes(out);
+          await Share.shareXFiles([XFile(file.path)], subject: doc.title);
+        } catch (_) {
+          _toast(friendlyErrorMessage('送れませんでした'));
+        }
       case 'savecopy':
         // A-2：印を PDF 標準注釈として付けた写しを本棚に置く。
         // 保存先が見える形（本棚にもう1件）で、元文書はそのまま残す。
         try {
-          final bytes = await File(store.filePathOf(doc)).readAsBytes();
-          final out = await PdfOps.applyStandardAnnotations(
-              bytes, doc.annotations);
-          final nd =
-              await store.registerBytes(out, '${doc.title}（印つき）');
-          final info = await PdfOps.info(out);
-          nd.pageCount = info.pageCount;
+          final out = await _markedBytes(doc);
+          if (out == null) return;
+          final nd = await store.registerBytes(out, '${doc.title}（印つき）');
+          nd.pageCount = doc.pageCount;
           await store.save();
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                content:
-                    Text('「${nd.title}」を本棚に保存しました（このアプリの中にあります）')));
-          }
+          _toast('「${nd.title}」を本棚に保存しました（このアプリの中にあります）');
         } catch (_) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(friendlyErrorMessage('保存'))));
-          }
+          _toast(friendlyErrorMessage('保存できませんでした'));
         }
       case 'sendoutputs':
         await Share.shareXFiles(
@@ -791,6 +833,53 @@ class _ShelfScreenState extends State<ShelfScreen> {
           : 'Excel文書（簡易表示）',
       _ => 'Word文書（簡易表示）',
     };
+  }
+
+  /// OCR・変換の結果の印。成果物がある時は、触るとそのまま送れる
+  Widget _jobNote(PdfDoc doc) {
+    return InkWell(
+      // UX-06：変換の成果物がある印は、タップでそのまま送れる
+      onTap: (!doc.lastJobFailed && doc.lastJobOutputs.isNotEmpty)
+          ? () => Share.shareXFiles(
+              doc.lastJobOutputs.map((f) => XFile(f)).toList(),
+              subject: doc.title)
+          : null,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              doc.lastJobFailed ? Icons.error : Icons.check_circle,
+              size: 14,
+              color: doc.lastJobFailed ? Colors.red : Colors.green,
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                doc.lastJobNote!,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: doc.lastJobFailed
+                      ? FontWeight.bold
+                      : FontWeight.normal,
+                  color: doc.lastJobFailed
+                      ? Colors.red
+                      : Colors.green.shade800,
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (!doc.lastJobFailed && doc.lastJobOutputs.isNotEmpty)
+              const Padding(
+                padding: EdgeInsets.only(left: 4),
+                child: Icon(Icons.share, size: 14, color: Colors.green),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _docTile(PdfDoc doc) {
@@ -852,56 +941,20 @@ class _ShelfScreenState extends State<ShelfScreen> {
             ),
           // OCR・変換の結果の印（UX-02）。失敗は成功より目立つ形で残す。
           // 文書を開いて結果を見たら消える。
-          if (doc.lastJobNote != null)
-            InkWell(
-              // UX-06：変換の成果物がある印は、タップでそのまま送れる
-              onTap: (!doc.lastJobFailed && doc.lastJobOutputs.isNotEmpty)
-                  ? () => Share.shareXFiles(
-                      doc.lastJobOutputs.map((f) => XFile(f)).toList(),
-                      subject: doc.title)
-                  : null,
-              child: Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      doc.lastJobFailed ? Icons.error : Icons.check_circle,
-                      size: 14,
-                      color: doc.lastJobFailed ? Colors.red : Colors.green,
-                    ),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Text(
-                        doc.lastJobNote!,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: doc.lastJobFailed
-                              ? FontWeight.bold
-                              : FontWeight.normal,
-                          color: doc.lastJobFailed
-                              ? Colors.red
-                              : Colors.green.shade800,
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (!doc.lastJobFailed && doc.lastJobOutputs.isNotEmpty)
-                      const Padding(
-                        padding: EdgeInsets.only(left: 4),
-                        child: Icon(Icons.share, size: 14, color: Colors.green),
-                      ),
-                  ],
-                ),
-              ),
-            ),
+          if (doc.lastJobNote != null) _jobNote(doc),
         ],
       ),
       trailing: _selectMode
-          ? Icon(selected
-              ? Icons.check_circle
-              : Icons.radio_button_unchecked)
+          // 結合は選んだ順につながるため、順番を数字で見せる
+          ? selected
+              ? CircleAvatar(
+                  radius: 12,
+                  backgroundColor: Theme.of(context).colorScheme.primary,
+                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                  child: Text('${_selected.toList().indexOf(doc.id) + 1}',
+                      style: const TextStyle(fontSize: 13)),
+                )
+              : const Icon(Icons.radio_button_unchecked)
           : null,
       onTap: () {
         if (_selectMode) {
@@ -987,8 +1040,12 @@ class _ShelfScreenState extends State<ShelfScreen> {
               ],
             ],
           ),
-          body: Column(
-            children: [
+          // 小さい画面や横向きでも一覧に届くよう、全体を1つのスクロールにする
+          body: CustomScrollView(slivers: [
+            SliverToBoxAdapter(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
               // B-2：初回（サンプルだけの本棚）は MOCK_v1 §2 の形にする。
               // 続きカードではなく「試し読み」の案内として一段弱く見せ、
               // 「開いてみる」ボタンと、自分のPDFの入れ方を添える。
@@ -1002,7 +1059,8 @@ class _ShelfScreenState extends State<ShelfScreen> {
               if (!_searching && !_selectMode && !_isFirstRun(cont))
                 _useCaseEntries(),
               if (!_isFirstRun(cont))
-              Padding(
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Row(
                   children: [
@@ -1045,9 +1103,10 @@ class _ShelfScreenState extends State<ShelfScreen> {
               ),
               if (!_isFirstRun(cont)) const Divider(height: 1),
               // UX-11：常設の使い方フッターは置かない（入口の文言側で伝える）
-              Expanded(child: _buildListArea(docs)),
-            ],
-          ),
+              ]),
+            ),
+            _buildListArea(docs),
+          ]),
         );
       },
     );
@@ -1055,20 +1114,24 @@ class _ShelfScreenState extends State<ShelfScreen> {
 
   /// リスト領域：フォルダ未選択時はフォルダ一覧、空の時は状態に合った案内を出す
   Widget _buildListArea(List<PdfDoc> docs) {
+    Widget centered(Widget child) => SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(
+              child: Padding(padding: const EdgeInsets.all(24), child: child)),
+        );
     // B-2：初回はパネル側で案内する。v1.4.0：その下に使用ケースの
     // 入り口を並べ、試し読みと並んで最初に目に入る形にする
     if (_isFirstRun(store.continueDoc)) {
-      return ListView(children: [_useCaseEntries()]);
+      return SliverToBoxAdapter(child: _useCaseEntries());
     }
     // UX-12：フォルダを選ぶ前の「フォルダ」タブは全件リストにしない
     if (_tab == 2 && _folder.isEmpty && _query.isEmpty && !_selectMode) {
       if (_folders.isEmpty) {
-        return const Center(
-          child: Text('フォルダはまだありません。\n文書を長押しして「フォルダを決める」で作れます。',
-              textAlign: TextAlign.center),
-        );
+        return centered(const Text(
+            'フォルダはまだありません。\n文書を長押しして「フォルダを決める」で作れます。',
+            textAlign: TextAlign.center));
       }
-      return ListView(
+      return SliverList.list(
         children: [
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -1089,8 +1152,8 @@ class _ShelfScreenState extends State<ShelfScreen> {
     if (docs.isEmpty) {
       // UX-13：本棚そのものが空の時は、実在する文字付きボタンで案内する
       if (store.docs.isEmpty) {
-        return Center(
-          child: Column(
+        return centered(
+          Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               const Icon(Icons.picture_as_pdf, size: 48, color: Colors.grey),
@@ -1106,12 +1169,10 @@ class _ShelfScreenState extends State<ShelfScreen> {
           ),
         );
       }
-      return const Center(
-        child: Text('ここにはまだ何もありません。',
-            style: TextStyle(color: Colors.grey)),
-      );
+      return centered(const Text('ここにはまだ何もありません。',
+          style: TextStyle(color: Colors.grey)));
     }
-    return ListView.builder(
+    return SliverList.builder(
       itemCount: docs.length,
       itemBuilder: (c, i) => _docTile(docs[i]),
     );
@@ -1254,6 +1315,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
       color: Theme.of(context).colorScheme.primaryContainer,
       child: InkWell(
         onTap: () => widget.onOpenDoc(doc),
+        onLongPress: () => _docMenu(doc),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Row(
@@ -1278,6 +1340,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
                     if (doc.pageCount > 0)
                       LinearProgressIndicator(
                           value: doc.progress, minHeight: 4),
+                    if (doc.lastJobNote != null) _jobNote(doc),
                   ],
                 ),
               ),

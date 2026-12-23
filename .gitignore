@@ -6,6 +6,7 @@ app/.local-build/
 
 # ビルド成果物（ソースと署名鍵から再生成できる）
 app/build/
+app/android/build/
 app/android/.gradle/
 *.apk
 *.aab

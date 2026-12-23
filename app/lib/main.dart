@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -43,6 +44,8 @@ class _HomeShellState extends State<HomeShell> {
   final LibraryStore _store = LibraryStore();
   final JobManager _jobs = JobManager();
   bool _ready = false;
+  // 本棚を読み終える前に取り込むと、読み込みで上書きされて消えてしまう
+  final Completer<void> _loaded = Completer<void>();
   static const _intentChannel = MethodChannel('pdf_no_kotae/intent');
 
   @override
@@ -56,6 +59,11 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _onIntentCall(MethodCall call) async {
+    if (call.method == 'onSharedFailed') {
+      await _loaded.future;
+      _showShareError();
+      return;
+    }
     if (call.method != 'onSharedFile') return;
     final path = call.arguments as String?;
     if (path == null || path.isEmpty) return;
@@ -73,6 +81,8 @@ class _HomeShellState extends State<HomeShell> {
     } catch (_) {
       // ライブラリが読めなくても本棚（空）までは出す
     }
+    _loaded.complete();
+    unawaited(sweepTempFiles());
     if (mounted) setState(() => _ready = true);
     await _handleSharedIntent();
   }
@@ -110,7 +120,10 @@ class _HomeShellState extends State<HomeShell> {
   /// 共有されたファイルを本棚に取り込んで、そのまま開く。
   /// 起動時の回収（_handleSharedIntent）と実行中の受け取り（_onIntentCall）の共通処理。
   /// v1.7.0：PDF に加えて Office 文書（簡易表示）も受け取る。
+  /// 題名はファイル名から付くので、ネイティブ側は元の名前のまま渡してくる。
   Future<void> _importSharedFile(String path) async {
+    await _loaded.future;
+    final file = File(path);
     try {
       final kind = officeKindOfFileName(path);
       if (kind == 'legacy') {
@@ -121,11 +134,13 @@ class _HomeShellState extends State<HomeShell> {
         return;
       }
       if (kind != null) {
-        final doc = await _store.importOfficeFile(File(path), kind: kind);
+        final doc = await _store.importOfficeFile(file, kind: kind);
+        await deleteTempCopy(file);
         if (mounted) _openDoc(doc);
         return;
       }
-      final doc = await _store.importFile(File(path));
+      final doc = await _store.importFile(file);
+      await deleteTempCopy(file);
       final bytes = await File(_store.filePathOf(doc)).readAsBytes();
       try {
         final info = await PdfOps.info(bytes);
@@ -135,11 +150,21 @@ class _HomeShellState extends State<HomeShell> {
       if (mounted) _openDoc(doc);
     } catch (_) {
       // 取り込みに失敗しても本棚はそのまま使える
+      _showShareError();
     }
+  }
+
+  void _showShareError() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(friendlyErrorMessage('受け取れませんでした'))));
   }
 
   Future<void> _importImages(List<File> images) async {
     final bytes = await PdfOps.imagesToPdf(images);
+    for (final f in images) {
+      await deleteTempCopy(f);
+    }
     final doc = await _store.registerBytes(bytes, '画像から作ったPDF');
     final info = await PdfOps.info(bytes);
     doc.pageCount = info.pageCount;
@@ -151,6 +176,7 @@ class _HomeShellState extends State<HomeShell> {
     final doc = await _store.importFile(pdfFile,
         title: 'スキャン ${DateTime.now().month}/${DateTime.now().day}',
         fromScan: true);
+    await deleteTempCopy(pdfFile);
     try {
       final bytes = await File(_store.filePathOf(doc)).readAsBytes();
       final info = await PdfOps.info(bytes);

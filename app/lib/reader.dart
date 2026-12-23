@@ -5,11 +5,10 @@ import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_tts/flutter_tts.dart';
-import 'package:image/image.dart' as img;
-import 'package:path/path.dart' as p;
 import 'package:pdfx/pdfx.dart';
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
@@ -67,7 +66,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Map<int, String> _texts = {};
   List<OutlineItem> _outline = [];
   AnnKind? _annMode;
-  List<int>? _pendingSignature; // 署名画像バイト列（配置待ち）
+  _SignaturePlacement? _signature; // 置き場所を決めている途中の署名
+  // 直前の署名の取り消し用（貼る前と後の中身）
+  ({List<int> before, List<int> after})? _signUndo;
+  // 今回の「書く」で付けた印（1つ戻す用）
+  final List<String> _writtenIds = [];
+  bool _jobRunning = false;
+  bool _ownJob = false; // この画面で始めた処理か
   bool _signKickDone = false; // 署名直行の自動表示は初回読み込みの1回だけ
   bool _keepAwake = false;
   bool _speaking = false;
@@ -93,18 +98,60 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _tts.setErrorHandler((_) {
       if (mounted) setState(() => _speaking = false);
     });
+    _jobRunning = widget.jobs.jobForDoc(doc.id) != null;
+    widget.jobs.addListener(_onJobsChanged);
     _open();
-    _loadTexts();
     // UX-03：開いた直後だけバーを数秒見せ、その後は本文だけにする（FLOW_v2 §2）
     _autoHideTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && _annMode == null && _pendingSignature == null) {
+      if (mounted && _annMode == null && _signature == null) {
         setState(() => _showBars = false);
       }
     });
   }
 
+  /// 裏で回る処理の進み具合を画面に映す。
+  /// 開き直す前に始めた処理が終わった時は、結果の入ったファイルを読み直す。
+  void _onJobsChanged() {
+    if (!mounted) return;
+    final running = widget.jobs.jobForDoc(doc.id) != null;
+    final ended = _jobRunning && !running;
+    _jobRunning = running;
+    setState(() {});
+    if (ended && !_ownJob) {
+      _texts = {};
+      _reopen();
+    }
+    if (ended) _ownJob = false;
+  }
+
+  Job _startJob(JobKind kind, String label) {
+    _ownJob = true;
+    return widget.jobs.start(doc.id, kind, label);
+  }
+
+  void _toast(String message, {String? action, VoidCallback? onAction}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(message),
+        persist: false,
+        duration: Duration(seconds: action == null ? 4 : 6),
+        action: action == null
+            ? null
+            : SnackBarAction(label: action, onPressed: onAction!),
+      ));
+  }
+
+  /// 中身を書き換えた後に読み直す
+  Future<void> _reopen() async {
+    _version++;
+    if (mounted) await _open();
+  }
+
   @override
   void dispose() {
+    widget.jobs.removeListener(_onJobsChanged);
     _autoHideTimer?.cancel();
     _tts.stop();
     WakelockPlus.disable();
@@ -119,6 +166,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _open() async {
     final gen = ++_openGen;
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -126,8 +174,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     try {
       final pdf = await (ReaderScreen.debugOpenDocument
               ?.call(path, _password) ??
-          PdfDocument.openFile(path, password: _password));
-      if (gen != _openGen) {
+          openPdfForRender(path, password: _password));
+      if (gen != _openGen || !mounted) {
         await pdf.close();
         return;
       }
@@ -144,8 +192,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       PdfOps.info(bytes, password: _password).then((info) {
         if (mounted) setState(() => _outline = info.outline);
       }).catchError((_) {});
+      if (!mounted || gen != _openGen) return;
       _pageCache.clear();
       setState(() => _loading = false);
+      if (_texts.isEmpty) unawaited(_loadTexts());
       _notifyPendingJobResult();
       _prefetchAround(_page);
       // v1.4.0：「サインして返したい」から開いたら、署名シートまで一直線に進む
@@ -156,7 +206,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         });
       }
     } catch (e) {
-      if (gen != _openGen) return; // 新しい _open が走っている
+      if (gen != _openGen || !mounted) return; // 新しい _open が走っている
       // パスワード付きか確認（ファイル自体が読めない場合もここで受ける）
       var needs = false;
       try {
@@ -194,6 +244,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         width: page.width * 2,
         height: page.height * 2,
         format: PdfPageImageFormat.png,
+        backgroundColor: '#FFFFFF',
       );
       return (image?.bytes, aspect);
     } finally {
@@ -224,11 +275,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
         barrierDismissible: false,
         builder: (c) => AlertDialog(
           title: const Text('パスワード付きPDF'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
+          content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
             if (showWrong)
               const Text('パスワードが違います。もう一度入れてください。',
-                  style: TextStyle(color: Colors.red)),
-            const Text('開くためのパスワードを入れてください。'),
+                  style: TextStyle(color: Colors.red))
+            else
+              const Text('開くためのパスワードを入れてください。'),
             TextField(
               controller: ctrl,
               obscureText: true,
@@ -258,9 +313,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<void> _loadTexts() async {
+    final version = _version;
     final cached = await store.loadTexts(doc.id);
     if (cached.isNotEmpty) {
-      if (mounted) setState(() => _texts = cached);
+      if (mounted && version == _version) setState(() => _texts = cached);
       return;
     }
     try {
@@ -268,6 +324,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       // v1.5.0：抽出は別 isolate で（大きなPDFでも画面が固まらない）
       final texts =
           await PdfOps.extractTextsIsolated(bytes, password: _password);
+      // 抽出している間にページ構成が変わったら、古い結果は使わない
+      if (version != _version) return;
       await store.saveTexts(doc.id, texts);
       if (mounted) setState(() => _texts = texts);
     } catch (_) {
@@ -286,11 +344,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
       {bool failed = false,
       required String note,
       List<String> outputs = const []}) async {
-    widget.jobs.finish(job, failed: failed, note: note);
+    if (store.isRemoved(doc)) {
+      // 処理中に文書が消された。作りかけの成果物も残さない
+      doc.lastJobOutputs = outputs;
+      await store.purgeExports(doc);
+      widget.jobs.finish(job, failed: true, note: note);
+      return;
+    }
     doc.lastJobNote = note;
     doc.lastJobFailed = failed;
     doc.lastJobOutputs = failed ? [] : outputs;
     await store.save();
+    widget.jobs.finish(job, failed: failed, note: note);
+    if (mounted) _notifyPendingJobResult();
   }
 
   /// 開いた時、まだ見せていないジョブ結果があれば1回だけ知らせて消す。
@@ -302,14 +368,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final outputs = failed ? const <String>[] : [...doc.lastJobOutputs];
     doc.lastJobNote = null;
     doc.lastJobFailed = false;
-    doc.lastJobOutputs = [];
+    // 成果物の記録は残す。知らせを見逃しても、本棚の長押しから送り直せる
     store.save();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(note),
         backgroundColor: failed ? Colors.red.shade700 : null,
-        duration: Duration(seconds: failed ? 8 : 4),
+        persist: false,
+        duration: Duration(seconds: failed || outputs.isNotEmpty ? 8 : 4),
         action: outputs.isEmpty
             ? null
             : SnackBarAction(
@@ -362,6 +429,135 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   // ---------- 注釈 ----------
+
+  /// なぞって書く間はページを固定する（指の動きがページ送りに取られるため）
+  bool get _pageLocked =>
+      (_annMode != null && _annMode != AnnKind.note) ||
+      _signature?.page != null;
+
+  void _addAnnotation(int page, AnnKind kind,
+      {List<double> rect = const [0, 0, 0, 0],
+      List<double>? points,
+      String? text}) {
+    final a = Annotation(
+      id: DateTime.now().microsecondsSinceEpoch.toRadixString(36),
+      page: page,
+      kind: kind,
+      rect: rect,
+      points: points,
+      text: text,
+    );
+    _writtenIds.add(a.id);
+    setState(() => doc.annotations = [...doc.annotations, a]);
+    store.save();
+  }
+
+  void _removeAnnotation(Annotation a) {
+    _writtenIds.remove(a.id);
+    setState(() => doc.annotations =
+        doc.annotations.where((x) => x.id != a.id).toList());
+    store.save();
+  }
+
+  void _undoLastMark() {
+    if (_writtenIds.isEmpty) return;
+    final last =
+        doc.annotations.where((a) => a.id == _writtenIds.last).firstOrNull;
+    if (last == null) {
+      _writtenIds.removeLast();
+      return;
+    }
+    // 別のページの印を黙って消さず、その場所を見せる
+    if (last.page != _page) _jumpTo(last.page);
+    _removeAnnotation(last);
+  }
+
+  /// 触った場所にある印（重なっていれば新しいもの）
+  Annotation? _annotationAt(int page, Offset pos, Size size) {
+    for (final a in doc.annotations.reversed) {
+      if (a.page != page) continue;
+      final r = Rect.fromLTWH(a.rect[0] * size.width, a.rect[1] * size.height,
+          a.rect[2] * size.width, a.rect[3] * size.height);
+      final hit = switch (a.kind) {
+        AnnKind.note => (r.topLeft - pos).distance < 24,
+        AnnKind.stroke => () {
+            final pts = a.points ?? const <double>[];
+            for (var i = 0; i + 1 < pts.length; i += 2) {
+              final q = Offset(pts[i] * size.width, pts[i + 1] * size.height);
+              if ((q - pos).distance < 18) return true;
+            }
+            return false;
+          }(),
+        _ => r.inflate(8).contains(pos),
+      };
+      if (hit) return a;
+    }
+    return null;
+  }
+
+  Future<String?> _askNote({String initial = ''}) async {
+    final ctrl = TextEditingController(text: initial);
+    final text = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('メモ'),
+        content: TextField(
+            controller: ctrl, autofocus: true, minLines: 1, maxLines: 6),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c), child: const Text('やめる')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, ctrl.text.trim()),
+              child: const Text('残す')),
+        ],
+      ),
+    );
+    return text == null || text.isEmpty ? null : text;
+  }
+
+  /// 付けた印を触った時：メモは読めて直せる。どの印も消せる
+  Future<void> _showAnnotation(Annotation a) async {
+    final isNote = a.kind == AnnKind.note;
+    final choice = await showActionSheet<String>(
+      context,
+      (c) => [
+        if (isNote) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SelectableText(a.text ?? '',
+                  style: const TextStyle(fontSize: 16, height: 1.6)),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.edit),
+            title: const Text('書き直す'),
+            onTap: () => Navigator.pop(c, 'edit'),
+          ),
+        ],
+        ListTile(
+          leading: const Icon(Icons.delete, color: Colors.red),
+          title: Text(isNote ? 'メモを消す' : 'この印を消す',
+              style: const TextStyle(color: Colors.red)),
+          onTap: () => Navigator.pop(c, 'delete'),
+        ),
+      ],
+    );
+    if (!mounted) return;
+    if (choice == 'delete') {
+      _removeAnnotation(a);
+    } else if (choice == 'edit') {
+      final text = await _askNote(initial: a.text ?? '');
+      if (text == null || !mounted) return;
+      setState(() => doc.annotations = [
+            for (final x in doc.annotations)
+              x.id == a.id ? x.withText(text) : x
+          ]);
+      await store.save();
+    }
+  }
+
   void _handleAnnotateDrag(int page, Offset start, Offset end, Size size) {
     if (_annMode == null) return;
     double nx(double v) => (v / size.width).clamp(0.0, 1.0);
@@ -370,24 +566,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
       case AnnKind.highlight:
       case AnnKind.underline:
       case AnnKind.strikethrough:
-        final rect = [
-          nx(start.dx < end.dx ? start.dx : end.dx),
-          ny(start.dy < end.dy ? start.dy : end.dy),
-          nx((start.dx - end.dx).abs()),
-          ny((start.dy - end.dy).abs()),
-        ];
-        if (rect[2] < 0.01 || rect[3] < 0.005) return;
-        doc.annotations = [
-          ...doc.annotations,
-          Annotation(
-            id: DateTime.now().microsecondsSinceEpoch.toRadixString(36),
-            page: page,
-            kind: _annMode!,
-            rect: rect,
-          )
-        ];
-        store.save();
-        setState(() {});
+        final r = markRect(_annMode!, start, end, size);
+        // 触っただけ・縦に動かしただけは、印にしない
+        if (r.width < size.width * 0.01) return;
+        final left = nx(r.left);
+        final top = ny(r.top);
+        final rect = [left, top, nx(r.right) - left, ny(r.bottom) - top];
+        _addAnnotation(page, _annMode!, rect: rect);
       case AnnKind.stroke:
         // ドラッグ中は _stroke に貯めて終了時に確定（_handleStrokeEnd）
         break;
@@ -397,101 +582,118 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<void> _handleTap(int page, Offset pos, Size size) async {
-    if (_pendingSignature != null) {
-      await _placeSignature(page, pos, size);
+    if (size.width <= 0 || size.height <= 0) return;
+    final signature = _signature;
+    if (signature != null) {
+      setState(() => _signature = signature.at(
+          page, Offset(pos.dx / size.width, pos.dy / size.height)));
+      return;
+    }
+    // 書くモードでは印を、普段はメモだけを触れるようにする
+    // （読んでいる時のタップは、バーの出し入れが優先）
+    final hit = _annotationAt(page, pos, size);
+    if (hit != null && (_annMode != null || hit.kind == AnnKind.note)) {
+      await _showAnnotation(hit);
       return;
     }
     if (_annMode == AnnKind.note) {
-      // v1.5.0：座標が取れていない時は割り算で壊れた値を作らない
-      if (size.width <= 0 || size.height <= 0) return;
-      final ctrl = TextEditingController();
-      final text = await showDialog<String>(
-        context: context,
-        builder: (c) => AlertDialog(
-          title: const Text('メモ'),
-          content: TextField(controller: ctrl, autofocus: true, maxLines: 3),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(c), child: const Text('やめる')),
-            FilledButton(
-                onPressed: () => Navigator.pop(c, ctrl.text.trim()),
-                child: const Text('残す')),
+      final text = await _askNote();
+      if (text == null || !mounted) return;
+      _addAnnotation(page, AnnKind.note,
+          rect: [
+            (pos.dx / size.width).clamp(0.0, 1.0),
+            (pos.dy / size.height).clamp(0.0, 1.0),
+            0,
+            0
           ],
-        ),
-      );
-      if (text != null && text.isNotEmpty) {
-        doc.annotations = [
-          ...doc.annotations,
-          Annotation(
-            id: DateTime.now().microsecondsSinceEpoch.toRadixString(36),
-            page: page,
-            kind: AnnKind.note,
-            rect: [
-              (pos.dx / size.width).clamp(0.0, 1.0),
-              (pos.dy / size.height).clamp(0.0, 1.0),
-              0,
-              0
-            ],
-            text: text,
-          )
-        ];
-        await store.save();
-        setState(() {});
-      }
+          text: text);
       return;
     }
+    _toggleBars();
+  }
+
+  void _toggleBars() {
     // UX-09：書くモード中はタップでバーを切り替えない
     // （書くバーが消えて、モードの出口を見失うのを防ぐ）
-    if (_annMode != null) return;
+    if (_annMode != null || _signature != null) return;
     setState(() => _showBars = !_showBars);
   }
 
-  Future<void> _placeSignature(int page, Offset pos, Size size) async {
-    final sig = _pendingSignature!;
-    setState(() => _pendingSignature = null);
+  // ---------- 署名：置く → 動かす → 確定 ----------
+
+  Future<void> _beginSignature(List<int> png) async {
+    // 縦横比に合わせて置く（文字・画像の署名でも潰れない形）
+    var aspect = 3.0;
+    List<int> image = png;
     try {
-      final bytes = await File(path).readAsBytes();
-      // 署名画像の縦横比に合わせて貼る（F41：文字・画像の署名でも潰れない形）
-      var aspect = 0.35 / 0.12; // 従来の手書き署名の想定比
-      try {
-        final codec = await ui.instantiateImageCodec(Uint8List.fromList(sig));
-        final frame = await codec.getNextFrame();
-        aspect = frame.image.width / frame.image.height;
-        frame.image.dispose();
-      } catch (_) {}
-      const w = 0.35;
-      var h = w * (size.width / size.height) / aspect;
-      if (h > 0.5) h = 0.5;
-      final rect = [
-        (pos.dx / size.width - w / 2).clamp(0.0, 1 - w),
-        (pos.dy / size.height - h / 2).clamp(0.0, 1 - h),
-        w,
-        h,
-      ];
-      final out = await PdfOps.stampImage(bytes, page, sig, rect,
-          password: _password);
-      await writeFileAtomically(File(path), out);
-      _version++;
-      await _open();
-      if (mounted) {
-        if (widget.startWithSign) {
-          // v1.4.0：直行導線の仕上げとして、そのまま「送る」へつなぐ
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: const Text('署名を貼りました。次は相手に送りましょう'),
-            action: SnackBarAction(
-                label: '送る', onPressed: () => _showSendSheet()),
-            duration: const Duration(seconds: 6),
-          ));
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('署名を貼って、この文書に保存しました')));
-        }
+      image = await PdfOps.normalizeImage(png);
+      final codec = await ui.instantiateImageCodec(Uint8List.fromList(image));
+      final frame = await codec.getNextFrame();
+      aspect = frame.image.width / frame.image.height;
+      frame.image.dispose();
+      codec.dispose();
+    } catch (_) {
+      _toast('この画像は署名に使えません。別の画像を選んでください。');
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _signature =
+          _SignaturePlacement(Uint8List.fromList(image), aspect);
+      _annMode = null;
+      _textMode = false;
+      _showBars = true;
+    });
+  }
+
+  Future<void> _confirmSignature() async {
+    final signature = _signature;
+    final page = signature?.page;
+    if (signature == null || page == null) return;
+    setState(() => _signature = null);
+    try {
+      late List<int> before;
+      final after = await store.rewriteFile(doc, (bytes) async {
+        before = bytes;
+        final sizes = await PdfOps.pageSizes(bytes, password: _password);
+        final rect = signature.rectIn(sizes[page]);
+        return PdfOps.stampImage(bytes, page, signature.png,
+            [rect.left, rect.top, rect.width, rect.height],
+            password: _password);
+      });
+      _signUndo = (before: before, after: after!);
+      await _reopen();
+      if (!mounted) return;
+      if (widget.startWithSign) {
+        // v1.4.0：直行導線の仕上げとして、そのまま「送る」へつなぐ
+        _toast('署名を貼りました。次は相手に送りましょう',
+            action: '送る', onAction: _showSendSheet);
+      } else {
+        _toast('署名を貼りました', action: '元に戻す', onAction: _undoSignature);
       }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(friendlyErrorMessage('署名を貼る'))));
+    } catch (_) {
+      if (mounted) setState(() => _signature = signature);
+      _toast(friendlyErrorMessage('署名を貼れませんでした'));
+    }
+  }
+
+  Future<void> _undoSignature() async {
+    final undo = _signUndo;
+    if (undo == null) return;
+    try {
+      final out = await store.rewriteFile(
+          doc,
+          (bytes) async =>
+              listEquals(bytes, undo.after) ? undo.before : null);
+      _signUndo = null;
+      if (out == null) {
+        _toast('署名の後に文書が変わったため、元に戻せません');
+        return;
       }
+      await _reopen();
+      _toast('署名を取り消しました');
+    } catch (_) {
+      _toast(friendlyErrorMessage('元に戻せませんでした'));
     }
   }
 
@@ -499,6 +701,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Future<void> _showTools() async {
     await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (c) => ToolSheet(
         actions: ToolActions(
           keepAwake: _keepAwake,
@@ -513,6 +717,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
           },
           onPages: () async {
             Navigator.pop(c);
+            if (_jobRunning) {
+              _toast('いまの処理が終わってから、もう一度開いてください');
+              return;
+            }
             await Navigator.push(
               context,
               MaterialPageRoute(
@@ -520,8 +728,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
                     store: store, doc: doc, password: _password),
               ),
             );
-            _version++;
-            _open();
+            if (!mounted) return;
+            // ページの並びが変わっているので、位置と文字も取り直す
+            _page = doc.lastPage;
+            _texts = {};
+            _writtenIds.clear();
+            await _reopen();
           },
           onSend: () {
             Navigator.pop(c);
@@ -544,9 +756,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 .where((f) => f.path != null)
                 .map((f) => File(f.path!))
                 .toList();
-            if (files.isNotEmpty) {
+            if (files.isEmpty) return;
+            try {
               await widget.onImportImages(files);
               if (mounted) Navigator.pop(context);
+            } catch (_) {
+              _toast(friendlyErrorMessage('PDFを作れませんでした'));
             }
           },
           onReadAloud: () {
@@ -604,10 +819,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       await import(file);
       if (mounted) Navigator.pop(context);
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(friendlyErrorMessage('スキャン'))));
-      }
+      _toast(friendlyErrorMessage('スキャンできませんでした'));
     }
   }
 
@@ -615,25 +827,22 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _showSecuritySheet() async {
     final hasPassword = _password != null;
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (c) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
+    final choice = await showActionSheet<String>(
+      context,
+      (c) => [
+        ListTile(
+          leading: const Icon(Icons.lock),
+          title: Text(hasPassword ? 'パスワードを変える' : 'パスワードを付ける'),
+          subtitle: const Text('開く時にパスワードが必要になります。印刷・コピーなどの許可も選べます'),
+          onTap: () => Navigator.pop(c, 'set'),
+        ),
+        if (hasPassword)
           ListTile(
-            leading: const Icon(Icons.lock),
-            title: Text(hasPassword ? 'パスワードを変える' : 'パスワードを付ける'),
-            subtitle: const Text('開く時にパスワードが必要になります。印刷・コピーなどの許可も選べます'),
-            onTap: () => Navigator.pop(c, 'set'),
+            leading: const Icon(Icons.lock_open),
+            title: const Text('パスワードを外す'),
+                        onTap: () => Navigator.pop(c, 'remove'),
           ),
-          if (hasPassword)
-            ListTile(
-              leading: const Icon(Icons.lock_open),
-              title: const Text('パスワードを外す'),
-              subtitle: const Text('この文書のコピーは、パスワードなしで開けるようになります'),
-              onTap: () => Navigator.pop(c, 'remove'),
-            ),
-        ]),
-      ),
+      ],
     );
     if (choice == 'set') {
       await _setPasswordFlow();
@@ -711,17 +920,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (ok != true) return;
     final pw = pwCtrl.text;
     if (pw.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('パスワードが空です。もう一度試してください。')));
-      }
+      _toast('パスワードが空です。もう一度試してください。');
       return;
     }
     if (pw != pw2Ctrl.text) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('確認のパスワードが一致しません。もう一度試してください。')));
-      }
+      _toast('確認のパスワードが一致しません。もう一度試してください。');
       return;
     }
     final permissions = <PdfPermissionsFlags>[
@@ -741,24 +944,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ],
     ];
     try {
-      final bytes = await File(path).readAsBytes();
-      final out = await PdfOps.setPassword(bytes,
-          currentPassword: _password,
-          newPassword: pw,
-          permissions: permissions);
-      await writeFileAtomically(File(path), out);
+      await store.rewriteFile(
+          doc,
+          (bytes) => PdfOps.setPassword(bytes,
+              currentPassword: _password,
+              newPassword: pw,
+              permissions: permissions));
       _password = pw;
-      _version++;
-      await _open();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('パスワードを設定しました')));
-      }
+      _signUndo = null;
+      await _reopen();
+      _toast('パスワードを設定しました');
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(friendlyErrorMessage('パスワードの設定'))));
-      }
+      _toast(friendlyErrorMessage('パスワードを付けられませんでした'));
     }
   }
 
@@ -780,129 +977,135 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
     if (ok != true || _password == null) return;
     try {
-      final bytes = await File(path).readAsBytes();
-      final out = await PdfOps.removePassword(bytes, password: _password!);
-      await writeFileAtomically(File(path), out);
+      await store.rewriteFile(doc,
+          (bytes) => PdfOps.removePassword(bytes, password: _password!));
       _password = null;
-      _version++;
-      await _open();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('パスワードを外しました')));
-      }
+      _signUndo = null;
+      await _reopen();
+      _toast('パスワードを外しました');
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(friendlyErrorMessage('パスワードを外す'))));
-      }
+      _toast(friendlyErrorMessage('パスワードを外せませんでした'));
     }
   }
 
   // ---------- 圧縮（F62） ----------
 
   Future<void> _showCompressSheet() async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (c) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-            leading: const Icon(Icons.compress),
-            title: const Text('そのまま圧縮'),
-            subtitle: const Text('文字はそのまま残ります。減り方は控えめです'),
-            onTap: () => Navigator.pop(c, 'stream'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.photo_size_select_small),
-            title: const Text('しっかり圧縮'),
-            subtitle: const Text('ページが画像になります（文字の検索・コピーはできなくなります）'),
-            onTap: () => Navigator.pop(c, 'render'),
-          ),
-        ]),
-      ),
+    final choice = await showActionSheet<String>(
+      context,
+      (c) => [
+        ListTile(
+          leading: const Icon(Icons.compress),
+          title: const Text('そのまま圧縮'),
+          subtitle: const Text('文字はそのまま残ります。減り方は控えめです'),
+          onTap: () => Navigator.pop(c, 'stream'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.photo_size_select_small),
+          title: const Text('しっかり圧縮'),
+          subtitle: const Text('ページが画像になります。他のアプリでは文字を探せなくなります'),
+          onTap: () => Navigator.pop(c, 'render'),
+        ),
+      ],
     );
     if (choice == null) return;
     if (widget.jobs.jobForDoc(doc.id) != null) return;
-    final job = widget.jobs.start(doc.id, JobKind.compress, '圧縮中');
+    final job = _startJob(JobKind.compress, '圧縮中');
     unawaited(_runCompress(choice, job));
   }
 
   Future<void> _runCompress(String choice, Job job) async {
+    final password = _password;
     try {
       final bytes = await File(path).readAsBytes();
       final before = bytes.length;
       List<int> out;
-      var lostAnnotations = false;
       if (choice == 'stream') {
-        out = await PdfOps.compressStreams(bytes, password: _password);
+        out = await PdfOps.compressStreams(bytes, password: password);
       } else {
-        // ページを画像にして組み直す（文字は画像になる）
-        // v1.5.0：文書は1回だけ開いて全ページを描く
+        // ページを画像にして組み直す（文字は画像になる）。
+        // ページの大きさは元のまま保つので、付けた印の位置もずれない
+        final sizes = await PdfOps.pageSizes(bytes, password: password);
         final images = <List<int>>[];
-        final total = pageCount;
         await PageRenderer.renderAllPages(path,
-            password: _password, scale: 1.5, onPage: (pageNumber, png) async {
-          if (png != null) {
-            final decoded = img.decodeImage(png);
-            if (decoded != null) {
-              images.add(img.encodeJpg(decoded, quality: 72));
-            }
-          }
-          if (total > 0) widget.jobs.update(job, pageNumber / total);
+            password: password,
+            scale: 1.5,
+            jpegQuality: 72, onPage: (pageNumber, jpeg) async {
+          // 1ページでも欠けたら中止する（ページが消えた文書を作らない）
+          if (jpeg == null) throw StateError('page $pageNumber');
+          images.add(jpeg);
+          widget.jobs.update(job, pageNumber / sizes.length);
         });
-        if (images.isEmpty) throw StateError('no pages rendered');
-        out = await PdfOps.imagesBytesToPdf(images);
-        lostAnnotations = doc.annotations.isNotEmpty;
+        if (images.length != sizes.length) throw StateError('page count');
+        out = await PdfOps.imagesBytesToPdf(images,
+            pageSizes: sizes,
+            password: password,
+            permissions: password == null
+                ? null
+                : await PdfOps.readPermissions(bytes, password: password));
       }
-      final after = out.length;
-      if (after < before) {
-        await writeFileAtomically(File(path), out);
-        if (lostAnnotations) {
-          doc.annotations = [];
-          await store.save();
-        }
-        _version++;
-        await _open();
-        await _finishJob(job,
-            note: '圧縮が終わりました：${formatBytes(before)} → ${formatBytes(after)}'
-                '${lostAnnotations ? '（注釈は消えました）' : ''}');
-      } else {
-        await _finishJob(job,
-            note: '圧縮しましたが、サイズはほとんど変わりませんでした'
-                '（${formatBytes(before)}）');
+      if (out.length >= before) {
+        await _finishJob(job, note: 'これ以上は小さくなりませんでした（${formatBytes(before)}）');
+        return;
       }
+      // 圧縮している間に署名などで中身が変わっていたら、上書きしない
+      final written = await store.rewriteFile(
+          doc, (now) async => listEquals(now, bytes) ? out : null);
+      if (written == null) {
+        await _finishJob(job,
+            failed: true, note: '圧縮中に文書が変わったので、圧縮をやめました。もう一度試してください。');
+        return;
+      }
+      await _reopen();
+      await _finishJob(job,
+          note: '圧縮が終わりました：${formatBytes(before)} → ${formatBytes(out.length)}');
     } catch (_) {
       await _finishJob(job,
-          failed: true,
-          note: '圧縮できませんでした。時間をおいて、もう一度試してください。');
+          failed: true, note: friendlyErrorMessage('圧縮できませんでした'));
     }
   }
 
   void _showWriteBar() {
-    setState(() => _annMode = AnnKind.highlight);
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: const Text('書くモード：ページの上でなぞると印がつきます'),
-      action: SnackBarAction(
-          label: '終わる', onPressed: () => setState(() => _annMode = null)),
-      duration: const Duration(seconds: 4),
-    ));
+    setState(() {
+      _annMode = AnnKind.highlight;
+      _writtenIds.clear();
+      _textMode = false;
+      _showBars = true;
+    });
   }
 
   Future<void> _showSignSheet() async {
-    final bytes = await File(path).readAsBytes();
-    final fields = await PdfOps.formFields(bytes, password: _password);
+    final List<FormFieldInfo> fields;
+    try {
+      final bytes = await File(path).readAsBytes();
+      fields = await PdfOps.formFields(bytes, password: _password);
+    } catch (_) {
+      _toast(friendlyErrorMessage('署名を始められませんでした'));
+      return;
+    }
     if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       builder: (c) => _SignSheet(
         fields: fields,
         savedSignatures: store.listSignatures(),
+        onUndo: _signUndo == null
+            ? null
+            : () {
+                Navigator.pop(c);
+                _undoSignature();
+              },
         onFillForm: (values) async {
-          final out =
-              await PdfOps.fillForm(bytes, values, password: _password);
-          await writeFileAtomically(File(path), out);
-          _version++;
-          await _open();
+          try {
+            await store.rewriteFile(doc,
+                (bytes) => PdfOps.fillForm(bytes, values, password: _password));
+            await _reopen();
+            _toast('フォームを保存しました');
+          } catch (_) {
+            _toast(friendlyErrorMessage('フォームを保存できませんでした'));
+          }
         },
         onSignatureReady: (png, save) async {
           // F41：作った署名は保存して次回も使えるようにする
@@ -911,9 +1114,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               await store.saveSignature(png);
             } catch (_) {}
           }
-          setState(() => _pendingSignature = png);
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('署名の置き場所を、ページの上でタップしてください')));
+          await _beginSignature(png);
         },
         onDeleteSaved: (f) async {
           await store.deleteSignature(f);
@@ -923,29 +1124,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<void> _showSendSheet() async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (c) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-            leading: const Icon(Icons.share),
-            title: const Text('共有する（印を付けたまま送ります）'),
-            subtitle: const Text('印はPDFの注釈として入るので、他のアプリでも見えます'),
-            onTap: () => Navigator.pop(c, 'share'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.save_alt),
-            title: const Text('ファイルとして保存（印つき）'),
-            subtitle: const Text('印を付けたPDFを本棚にもう1件置きます'),
-            onTap: () => Navigator.pop(c, 'save'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.print),
-            title: const Text('印刷する'),
-            onTap: () => Navigator.pop(c, 'print'),
-          ),
-        ]),
-      ),
+    final choice = await showActionSheet<String>(
+      context,
+      (c) => [
+        ListTile(
+          leading: const Icon(Icons.share),
+          title: const Text('共有する（印を付けたまま送ります）'),
+          subtitle: const Text('印はPDFの注釈として入るので、他のアプリでも見えます'),
+          onTap: () => Navigator.pop(c, 'share'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.download),
+          title: const Text('端末に保存する（印つき）'),
+          subtitle: const Text('ダウンロードなど、好きなフォルダを選べます'),
+          onTap: () => Navigator.pop(c, 'device'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.save_alt),
+          title: const Text('ファイルとして保存（印つき）'),
+          subtitle: const Text('印を付けたPDFを本棚にもう1件置きます'),
+          onTap: () => Navigator.pop(c, 'save'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.print),
+          title: const Text('印刷する'),
+          onTap: () => Navigator.pop(c, 'print'),
+        ),
+      ],
     );
     if (choice == null) return;
     try {
@@ -955,23 +1160,30 @@ class _ReaderScreenState extends State<ReaderScreen> {
         final out = await PdfOps.applyStandardAnnotations(
             bytes, doc.annotations,
             password: _password);
-        final tmp = File(p.join(store.exportsDir.path, '${doc.title}.pdf'));
+        final tmp =
+            await store.exportFile(doc, '${safeFileName(doc.title)}.pdf');
         await tmp.writeAsBytes(out);
         await Share.shareXFiles([XFile(tmp.path)], subject: doc.title);
+      } else if (choice == 'device') {
+        final out = await PdfOps.applyStandardAnnotations(
+            bytes, doc.annotations,
+            password: _password);
+        final saved = await FilePicker.platform.saveFile(
+            fileName: '${safeFileName(doc.title)}.pdf',
+            type: FileType.custom,
+            allowedExtensions: ['pdf'],
+            bytes: Uint8List.fromList(out));
+        if (saved != null) _toast('端末に保存しました');
       } else if (choice == 'save') {
         // A-2：保存先が見える形（本棚にもう1件）で残す
         final out = await PdfOps.applyStandardAnnotations(
             bytes, doc.annotations,
             password: _password);
         final nd = await store.registerBytes(out, '${doc.title}（印つき）');
-        final info = await PdfOps.info(out);
+        final info = await PdfOps.info(out, password: _password);
         nd.pageCount = info.pageCount;
         await store.save();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content:
-                  Text('「${nd.title}」を本棚に保存しました（このアプリの中にあります）')));
-        }
+        _toast('「${nd.title}」を本棚に保存しました（このアプリの中にあります）');
       } else {
         // 印刷は平らに焼き込む（メモの日本語は画像化して入れる：A-3）
         final baked = await PdfOps.bakeAnnotations(bytes, doc.annotations,
@@ -980,10 +1192,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
             onLayout: (_) async => Uint8List.fromList(baked));
       }
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(friendlyErrorMessage('送る'))));
-      }
+      _toast(friendlyErrorMessage(choice == 'share' || choice == 'print'
+          ? '送れませんでした'
+          : '保存できませんでした'));
     }
   }
 
@@ -1006,7 +1217,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ),
     );
     if (ok != true) return;
-    final job = widget.jobs.start(doc.id, JobKind.ocr, '文字化中');
+    final job = _startJob(JobKind.ocr, '文字化中');
     try {
       final result = await OcrService.recognizeAll(path,
           password: _password,
@@ -1034,45 +1245,39 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<void> _showConvertSheet() async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (c) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
+    final choice = await showActionSheet<String>(
+      context,
+      (c) => [
+        ListTile(
+          leading: const Icon(Icons.text_snippet),
+          title: const Text('テキストにする'),
+          onTap: () => Navigator.pop(c, 'text'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.image),
+          title: const Text('画像にする（ページごと）'),
+          onTap: () => Navigator.pop(c, 'images'),
+        ),
+        if (doc.annotations.isNotEmpty)
           ListTile(
-            leading: const Icon(Icons.text_snippet),
-            title: const Text('テキストにする'),
-            onTap: () => Navigator.pop(c, 'text'),
+            leading: const Icon(Icons.brush),
+            title: const Text('画像にする（印つき）'),
+            subtitle: const Text('付けた印も一緒に画像に入ります'),
+            onTap: () => Navigator.pop(c, 'imagesAnn'),
           ),
-          ListTile(
-            leading: const Icon(Icons.image),
-            title: const Text('画像にする（ページごと）'),
-            onTap: () => Navigator.pop(c, 'images'),
-          ),
-          if (doc.annotations.isNotEmpty)
-            ListTile(
-              leading: const Icon(Icons.brush),
-              title: const Text('画像にする（印つき）'),
-              subtitle: const Text('付けた印も一緒に画像に入ります'),
-              onTap: () => Navigator.pop(c, 'imagesAnn'),
-            ),
-          ListTile(
-            leading: const Icon(Icons.description),
-            title: const Text('Wordにする（簡易版）'),
-            subtitle: const Text('表や段組は崩れることがあります'),
-            onTap: () => Navigator.pop(c, 'word'),
-          ),
-        ]),
-      ),
+        ListTile(
+          leading: const Icon(Icons.description),
+          title: const Text('Wordにする（簡易版）'),
+          subtitle: const Text('表や段組は崩れることがあります'),
+          onTap: () => Navigator.pop(c, 'word'),
+        ),
+      ],
     );
     if (choice == null) return;
     if (_texts.isEmpty) await _loadTexts();
     final hasText = _texts.values.any((t) => t.trim().isNotEmpty);
     if (!hasText && (choice == 'text' || choice == 'word')) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content:
-                Text('文字が入っていないPDFです。先に文字化（OCR）をすると変換できます。')));
-      }
+      _toast('文字が入っていないPDFです。先に文字化（OCR）をすると変換できます。');
       return;
     }
     final kind = switch (choice) {
@@ -1080,7 +1285,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       'images' || 'imagesAnn' => JobKind.toImages,
       _ => JobKind.toWord,
     };
-    final job = widget.jobs.start(doc.id, kind, '変換中');
+    if (widget.jobs.jobForDoc(doc.id) != null) return;
+    final job = _startJob(kind, '変換中');
     // UX-06：変換は裏で回す。完了しても共有シートで読書に割り込まず、
     // 成果物は exports に置いて結果通知（本棚の印／開いた時の「送る」）から渡す。
     unawaited(_runConvert(choice, job));
@@ -1092,14 +1298,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
       if (choice == 'text') {
         final pages = _texts.keys.toList()..sort();
         final text = pages.map((i) => _texts[i] ?? '').join('\n\n');
-        final f = File(p.join(store.exportsDir.path, '${doc.title}.txt'));
+        final f =
+            await store.exportFile(doc, '${safeFileName(doc.title)}.txt');
         await f.writeAsString(text);
         await _finishJob(job,
             note: '変換が終わりました：テキストファイルを作りました',
             outputs: [f.path]);
       } else if (choice == 'word') {
         final docx = DocxBuilder.build(_texts);
-        final f = File(p.join(store.exportsDir.path, '${doc.title}.docx'));
+        final f =
+            await store.exportFile(doc, '${safeFileName(doc.title)}.docx');
         await f.writeAsBytes(docx);
         await _finishJob(job,
             note: '変換が終わりました：Wordファイルを作りました',
@@ -1112,25 +1320,26 @@ class _ReaderScreenState extends State<ReaderScreen> {
           final bytes = await File(path).readAsBytes();
           final baked = await PdfOps.bakeAnnotations(bytes, doc.annotations,
               password: _password);
-          tmpAnnotated = File(p.join(
-              store.exportsDir.path, '.annotated_${doc.id}.pdf'));
+          tmpAnnotated = await store.exportFile(doc, '.annotated.pdf');
           await tmpAnnotated.writeAsBytes(baked);
           renderPath = tmpAnnotated.path;
         }
         final outputs = <String>[];
         final total = pageCount;
-        await PageRenderer.renderAllPages(renderPath,
-            password: _password, scale: 2.0, onPage: (pageNumber, png) async {
-          if (png != null) {
-            final f = File(p.join(
-                store.exportsDir.path, '${doc.title}_$pageNumber.png'));
+        try {
+          await PageRenderer.renderAllPages(renderPath,
+              password: _password, scale: 2.0, onPage: (pageNumber, png) async {
+            if (png == null) throw StateError('page $pageNumber');
+            final f = await store.exportFile(
+                doc, '${safeFileName(doc.title)}_$pageNumber.png');
             await f.writeAsBytes(png);
             outputs.add(f.path);
-          }
-          if (total > 0) widget.jobs.update(job, pageNumber / total);
-        });
-        if (tmpAnnotated != null) {
-          await tmpAnnotated.delete().catchError((_) => tmpAnnotated!);
+            if (total > 0) widget.jobs.update(job, pageNumber / total);
+          });
+        } finally {
+          try {
+            await tmpAnnotated?.delete();
+          } catch (_) {}
         }
         await _finishJob(job,
             note: choice == 'imagesAnn'
@@ -1155,11 +1364,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (_texts.isEmpty) await _loadTexts();
     final text = _pageText(_page);
     if (text.trim().isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content:
-                Text('このページには読み上げられる文字がありません（文字化すると読める場合があります）')));
-      }
+      _toast('このページには読み上げられる文字がありません（文字化すると読める場合があります）');
       return;
     }
     await _tts.setLanguage('ja-JP');
@@ -1220,7 +1425,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
           shrinkWrap: true,
           children: [
             const ListTile(title: Text('別のPDFを開く')),
-            for (final d in store.recentDocs)
+            // Office文書は別の画面で開くため、ここには出さない
+            for (final d in store.recentDocs.where((d) => !d.isOffice))
               ListTile(
                 leading: const Icon(Icons.picture_as_pdf),
                 title: Text(d.title),
@@ -1250,11 +1456,30 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   Widget build(BuildContext context) {
     final job = widget.jobs.jobForDoc(doc.id);
-    return Scaffold(
+    final editing = _annMode != null || _signature != null;
+    return PopScope(
+      // 書いている途中の「戻る」は、文書を閉じずに書くのをやめる
+      canPop: !editing,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        setState(() {
+          _annMode = null;
+          _signature = null;
+        });
+      },
+      child: Scaffold(
       backgroundColor: doc.darkMode ? Colors.black : Colors.grey.shade200,
       body: Stack(
         children: [
-          Positioned.fill(child: _buildBody()),
+          Positioned.fill(
+            // ページの上のタップはページが受ける。ここに届くのは余白だけ
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: _toggleBars,
+              excludeFromSemantics: true,
+              child: _buildBody(),
+            ),
+          ),
           if (_showBars)
             Positioned(top: 0, left: 0, right: 0, child: _buildTopBar()),
           // UX-09：書くバーと署名の案内は、バーの表示状態と切り離して常設する
@@ -1267,14 +1492,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (_annMode != null) _buildWriteBar(),
-                if (_pendingSignature != null)
-                  Material(
-                    color: Colors.orange.shade100,
-                    child: const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: Text('署名の置き場所をタップしてください'),
-                    ),
-                  ),
+                if (_signature != null) _buildSignatureBar(),
+                // 進み具合の帯は、操作バーを隠さないよう上に重ねず並べる
+                // UX-15：読み上げ中は、同じ場所に状態と「止める」を出す
+                if (_speaking)
+                  SpeakingBand(page: _speakingPage, onStop: _toggleReadAloud),
+                if (job != null) _buildJobBand(job),
                 if (_showBars)
                   ReaderBottomBar(
                     page: _page,
@@ -1296,7 +1519,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           // UX-03：バーを隠した状態でも、ページ番号だけは小さく残す（FLOW_v2 §2）
           if (!_showBars && !_loading && _error == null)
             Positioned(
-              bottom: 12.0 + (job != null ? 30 : 0) + (_speaking ? 50 : 0),
+              bottom: 12.0 + (job != null ? 32 : 0) + (_speaking ? 50 : 0),
               left: 0,
               right: 0,
               child: Center(
@@ -1316,39 +1539,63 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 ),
               ),
             ),
-          if (job != null)
-            Positioned(
-              bottom: 0,
-              left: 0,
-              right: 0,
-              child: Container(
-                color: Colors.black87,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: LinearProgressIndicator(value: job.progress),
-                    ),
-                    const SizedBox(width: 8),
-                    Text('${job.label} ${(job.progress * 100).round()}%',
-                        style:
-                            const TextStyle(color: Colors.white, fontSize: 11)),
-                  ],
-                ),
-              ),
-            ),
-          // UX-15：読み上げ中は、ジョブ帯と同じ場所に状態と「止める」を出す
-          if (_speaking)
-            Positioned(
-              bottom: job != null ? 30 : 0,
-              left: 0,
-              right: 0,
-              child: SpeakingBand(
-                  page: _speakingPage, onStop: _toggleReadAloud),
-            ),
         ],
       ),
+      ),
+    );
+  }
+
+  Widget _buildJobBand(Job job) {
+    return Container(
+      color: Colors.black87,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Row(
+        children: [
+          Expanded(child: LinearProgressIndicator(value: job.progress)),
+          const SizedBox(width: 8),
+          Text('${job.label} ${(job.progress * 100).round()}%',
+              style: const TextStyle(color: Colors.white, fontSize: 12)),
+        ],
+      ),
+    );
+  }
+
+  /// 署名を置く・動かす間のバー
+  Widget _buildSignatureBar() {
+    final placed = _signature?.page != null;
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(placed ? '指で動かせます。角で大きさを変えられます' : '署名を置く場所をタップしてください'),
+            ),
+            TextButton(
+              onPressed: () => setState(() => _signature = null),
+              child: const Text('やめる'),
+            ),
+            if (placed)
+              FilledButton(
+                onPressed: _confirmSignature,
+                child: const Text('確定'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget? _signatureOverlayFor(int page) {
+    final signature = _signature;
+    if (signature == null || signature.page != page) return null;
+    return _SignatureOverlay(
+      placement: signature,
+      onChanged: (change) {
+        final now = _signature;
+        if (now != null) setState(() => _signature = change(now));
+      },
     );
   }
 
@@ -1362,6 +1609,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           children: [
             IconButton(
               icon: const Icon(Icons.arrow_back),
+              tooltip: '戻る',
               onPressed: () => Navigator.pop(context),
             ),
             Expanded(
@@ -1422,37 +1670,59 @@ class _ReaderScreenState extends State<ReaderScreen> {
       );
     }
 
+    // 幅の狭い端末でも「1つ戻す」と「終わる」が必ず見えるよう、
+    // 種類の選択（横にスクロール）と操作を2段に分ける
     return Material(
       color: Theme.of(context).colorScheme.surfaceContainerHighest,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: Row(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            chip(AnnKind.highlight, 'ハイライト', Icons.highlight),
-            chip(AnnKind.underline, '下線', Icons.format_underlined),
-            chip(AnnKind.strikethrough, '取り消し線', Icons.strikethrough_s),
-            chip(AnnKind.note, 'メモ', Icons.note_add),
-            chip(AnnKind.stroke, '手書き', Icons.gesture),
-            const Spacer(),
-            TextButton(
-              onPressed: () async {
-                if (doc.annotations.isNotEmpty) {
-                  doc.annotations = [...doc.annotations]..removeLast();
-                  await store.save();
-                  setState(() {});
-                }
-              },
-              child: const Text('1つ戻す'),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Row(children: [
+                chip(AnnKind.highlight, 'ハイライト', Icons.highlight),
+                chip(AnnKind.underline, '下線', Icons.format_underlined),
+                chip(AnnKind.strikethrough, '取り消し線', Icons.strikethrough_s),
+                chip(AnnKind.note, 'メモ', Icons.note_add),
+                chip(AnnKind.stroke, '手書き', Icons.gesture),
+              ]),
             ),
-            IconButton(
-              icon: const Icon(Icons.close),
-              onPressed: () => setState(() => _annMode = null),
+            Row(
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.chevron_left),
+                  tooltip: '前のページ',
+                  onPressed: _page > 0 ? () => _stepPage(-1) : null,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.chevron_right),
+                  tooltip: '次のページ',
+                  onPressed:
+                      _page < pageCount - 1 ? () => _stepPage(1) : null,
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: _writtenIds.isEmpty ? null : _undoLastMark,
+                  child: const Text('1つ戻す'),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => _annMode = null),
+                  child: const Text('終わる'),
+                ),
+                const SizedBox(width: 4),
+              ],
             ),
           ],
         ),
       ),
     );
   }
+
+  void _stepPage(int delta) =>
+      _jumpTo(_page + delta * (doc.spreadMode && doc.effectiveViewMode != 2 ? 2 : 1));
 
   Widget _buildBody() {
     if (_loading) return const Center(child: CircularProgressIndicator());
@@ -1498,7 +1768,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         initialPage: _page,
         futureFor: _pageFuture,
         dark: doc.darkMode,
-        annotating: _annMode != null || _pendingSignature != null,
+        annotating: _pageLocked,
         annMode: _annMode,
         annotationsFor: (i) =>
             doc.annotations.where((a) => a.page == i).toList(),
@@ -1508,12 +1778,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
         onTap: (i, pos, size) => _handleTap(i, pos, size),
         onDrag: (i, s, e, size) => _handleAnnotateDrag(i, s, e, size),
         onStroke: (i, points, size) => _handleStroke(i, points, size),
+        overlayFor: _signatureOverlayFor,
       );
     }
     final spread = doc.spreadMode;
     final displayCount = spread ? (pdf.pagesCount + 1) ~/ 2 : pdf.pagesCount;
     return PageView.builder(
       controller: _pageController,
+      physics: _pageLocked ? const NeverScrollableScrollPhysics() : null,
       scrollDirection:
           doc.effectiveViewMode == 1 ? Axis.vertical : Axis.horizontal,
       itemCount: displayCount,
@@ -1544,12 +1816,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
       pageIndex: i,
       futureFactory: () => _pageFuture(i),
       dark: doc.darkMode,
-      annotating: _annMode != null || _pendingSignature != null,
+      annotating: _pageLocked,
       annMode: _annMode,
       annotations: doc.annotations.where((a) => a.page == i).toList(),
       onTap: (pos, size) => _handleTap(i, pos, size),
       onDrag: (s, e, size) => _handleAnnotateDrag(i, s, e, size),
       onStroke: (points, size) => _handleStroke(i, points, size),
+      overlay: _signatureOverlayFor(i),
     );
   }
 
@@ -1560,18 +1833,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       rel.add((points[k] / size.width).clamp(0.0, 1.0));
       rel.add((points[k + 1] / size.height).clamp(0.0, 1.0));
     }
-    doc.annotations = [
-      ...doc.annotations,
-      Annotation(
-        id: DateTime.now().microsecondsSinceEpoch.toRadixString(36),
-        page: page,
-        kind: AnnKind.stroke,
-        rect: const [0, 0, 0, 0],
-        points: rel,
-      )
-    ];
-    store.save();
-    setState(() {});
+    _addAnnotation(page, AnnKind.stroke, points: rel);
   }
 }
 
@@ -1594,6 +1856,7 @@ class _ContinuousScrollView extends StatefulWidget {
     required this.onTap,
     required this.onDrag,
     required this.onStroke,
+    required this.overlayFor,
   });
 
   final PdfDocument pdf;
@@ -1610,6 +1873,7 @@ class _ContinuousScrollView extends StatefulWidget {
   final void Function(int page, Offset pos, Size size) onTap;
   final void Function(int page, Offset start, Offset end, Size size) onDrag;
   final void Function(int page, List<double> points, Size size) onStroke;
+  final Widget? Function(int page) overlayFor;
 
   @override
   State<_ContinuousScrollView> createState() => _ContinuousScrollViewState();
@@ -1682,6 +1946,8 @@ class _ContinuousScrollViewState extends State<_ContinuousScrollView> {
     _width = MediaQuery.of(context).size.width;
     return ListView.builder(
       controller: _controller,
+      physics:
+          widget.annotating ? const NeverScrollableScrollPhysics() : null,
       itemCount: widget.pageCount,
       itemBuilder: (c, i) {
         return FutureBuilder<PageImage>(
@@ -1706,6 +1972,7 @@ class _ContinuousScrollViewState extends State<_ContinuousScrollView> {
                 onDrag: (s, e, size) => widget.onDrag(i, s, e, size),
                 onStroke: (points, size) =>
                     widget.onStroke(i, points, size),
+                overlay: widget.overlayFor(i),
               ),
             );
           },
@@ -1729,6 +1996,7 @@ class _PageView extends StatefulWidget {
     required this.onDrag,
     required this.onStroke,
     this.futureFactory,
+    this.overlay,
   });
 
   final PdfDocument pdf;
@@ -1744,6 +2012,7 @@ class _PageView extends StatefulWidget {
   final void Function(Offset pos, Size size) onTap;
   final void Function(Offset start, Offset end, Size size) onDrag;
   final void Function(List<double> points, Size size) onStroke;
+  final Widget? overlay; // ページの上に重ねるもの（配置中の署名）
 
   @override
   State<_PageView> createState() => _PageViewState();
@@ -1776,6 +2045,7 @@ class _PageViewState extends State<_PageView> {
         width: page.width * 2,
         height: page.height * 2,
         format: PdfPageImageFormat.png,
+        backgroundColor: '#FFFFFF',
       );
       return (image?.bytes, aspect);
     } finally {
@@ -1843,7 +2113,10 @@ class _PageViewState extends State<_PageView> {
                 behavior: HitTestBehavior.translucent,
                 onTapUp: (d) =>
                     widget.onTap(d.localPosition, _contentSize()),
-                onPanStart: widget.annotating
+                // 指が触れた位置から印を付ける（既定では動いたと分かった
+                // 位置から始まり、なぞった先頭の1文字が欠ける）
+                dragStartBehavior: DragStartBehavior.down,
+                onPanStart: widget.annotating && widget.annMode != null
                     ? (d) {
                         if (widget.annMode == AnnKind.stroke) {
                           _liveStroke.clear();
@@ -1856,7 +2129,7 @@ class _PageViewState extends State<_PageView> {
                         setState(() {});
                       }
                     : null,
-                onPanUpdate: widget.annotating
+                onPanUpdate: widget.annotating && widget.annMode != null
                     ? (d) {
                         if (widget.annMode == AnnKind.stroke) {
                           _liveStroke.addAll(
@@ -1867,7 +2140,7 @@ class _PageViewState extends State<_PageView> {
                         setState(() {});
                       }
                     : null,
-                onPanEnd: widget.annotating
+                onPanEnd: widget.annotating && widget.annMode != null
                     ? (d) {
                         if (widget.annMode == AnnKind.stroke) {
                           widget.onStroke([..._liveStroke], _contentSize());
@@ -1883,6 +2156,7 @@ class _PageViewState extends State<_PageView> {
                     : null,
               ),
             ),
+            if (widget.overlay != null) Positioned.fill(child: widget.overlay!),
           ],
         );
         final sized = Center(
@@ -1894,6 +2168,18 @@ class _PageViewState extends State<_PageView> {
       },
     );
   }
+}
+
+/// なぞった線を、印の範囲にする。
+/// 文字の上をまっすぐ横になぞると高さがほぼ無いため、1行分の高さを補う。
+Rect markRect(AnnKind kind, Offset start, Offset end, Size page) {
+  final r = Rect.fromPoints(start, end);
+  final line = page.height * 0.02;
+  if (r.height >= line) return r;
+  final top = kind == AnnKind.underline
+      ? r.bottom - line // 下線は、なぞった高さに引く
+      : r.center.dy - line / 2;
+  return Rect.fromLTWH(r.left, top, r.width, line);
 }
 
 class _AnnPainter extends CustomPainter {
@@ -1948,7 +2234,7 @@ class _AnnPainter extends CustomPainter {
         case AnnKind.stroke:
           final pts = a.points ?? [];
           final paint = Paint()
-            ..color = const Color(0xFF212121)
+            ..color = Color(a.strokeColor)
             ..strokeWidth = 2
             ..strokeCap = StrokeCap.round;
           for (var i = 0; i + 3 < pts.length; i += 2) {
@@ -1975,7 +2261,8 @@ class _AnnPainter extends CustomPainter {
             draftKind == AnnKind.underline ||
             draftKind == AnnKind.strikethrough)) {
       canvas.drawRect(
-          draftRect!,
+          markRect(draftKind!, draftRect!.topLeft, draftRect!.bottomRight,
+              size),
           Paint()
             ..color = const Color(0x33FFEB3B)
             ..style = PaintingStyle.fill);
@@ -1986,6 +2273,137 @@ class _AnnPainter extends CustomPainter {
   bool shouldRepaint(covariant _AnnPainter old) => true;
 }
 
+/// 置き場所を決めている途中の署名。
+/// 位置と大きさは、ページに対する割合（0〜1）で持つ。
+class _SignaturePlacement {
+  const _SignaturePlacement(this.png, this.aspect,
+      {this.page, this.center = Offset.zero, this.width = 0.35});
+
+  final Uint8List png;
+  final double aspect; // 画像の 幅 / 高さ
+  final int? page; // まだ置いていない間は null
+  final Offset center;
+  final double width;
+
+  _SignaturePlacement at(int page, Offset center) =>
+      _SignaturePlacement(png, aspect,
+          page: page, center: center, width: width);
+
+  _SignaturePlacement scaled(double width) =>
+      _SignaturePlacement(png, aspect,
+          page: page, center: center, width: width.clamp(0.08, 1.0));
+
+  /// 大きさ [size] のページの中での矩形（割合）。ページからはみ出さない
+  Rect rectIn(Size size) {
+    final ratio = size.width / size.height / aspect;
+    var w = width;
+    var h = w * ratio;
+    if (h > 0.9) {
+      h = 0.9;
+      w = h / ratio;
+    }
+    return Rect.fromLTWH((center.dx - w / 2).clamp(0.0, 1 - w),
+        (center.dy - h / 2).clamp(0.0, 1 - h), w, h);
+  }
+}
+
+/// 配置中の署名。本体をなぞると動き、右下の角で大きさが変わる
+class _SignatureOverlay extends StatefulWidget {
+  const _SignatureOverlay({required this.placement, required this.onChanged});
+
+  final _SignaturePlacement placement;
+  /// 指の動きは1回の描画の間に何度も届く。描画時の値を元にすると
+  /// 途中の動きが消えるので、その時点の最新の値から計算する
+  final void Function(_SignaturePlacement Function(_SignaturePlacement now))
+      onChanged;
+
+  @override
+  State<_SignatureOverlay> createState() => _SignatureOverlayState();
+}
+
+class _SignatureOverlayState extends State<_SignatureOverlay> {
+  static const _handle = 40.0;
+
+  final _bodyKey = GlobalKey();
+
+  @override
+  void dispose() {
+    SystemGestures.release();
+    super.dispose();
+  }
+
+  /// 画面の端に置いた署名を動かしても「戻る」にならないようにする。
+  /// 戻ると、置いた署名が消えてしまう
+  void _keepFromBackGesture() {
+    final box = _bodyKey.currentContext?.findRenderObject() as RenderBox?;
+    if (!mounted || box == null || !box.hasSize) return;
+    SystemGestures.keep(
+        (box.localToGlobal(Offset.zero) & box.size).inflate(_handle / 2),
+        MediaQuery.devicePixelRatioOf(context));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final placement = widget.placement;
+    final onChanged = widget.onChanged;
+    final color = Theme.of(context).colorScheme.primary;
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _keepFromBackGesture());
+    return LayoutBuilder(builder: (context, box) {
+      final size = box.biggest;
+      final r = placement.rectIn(size);
+      final rect = Rect.fromLTWH(r.left * size.width, r.top * size.height,
+          r.width * size.width, r.height * size.height);
+      // 角のつまみがページの外に出ると触れなくなるため、内側へ寄せる
+      final corner = Offset(
+          (rect.right - _handle / 2).clamp(0.0, size.width - _handle),
+          (rect.bottom - _handle / 2).clamp(0.0, size.height - _handle));
+      return Stack(children: [
+        Positioned.fromRect(
+          rect: rect,
+          child: GestureDetector(
+            key: const ValueKey('signature_body'),
+            behavior: HitTestBehavior.opaque,
+            onPanUpdate: (d) => onChanged((now) => now.at(
+                now.page!,
+                now.rectIn(size).center +
+                    Offset(d.delta.dx / size.width, d.delta.dy / size.height))),
+            child: Container(
+              key: _bodyKey,
+              decoration: BoxDecoration(border: Border.all(color: color)),
+              child: Image.memory(placement.png,
+                  fit: BoxFit.fill, gaplessPlayback: true),
+            ),
+          ),
+        ),
+        Positioned(
+          left: corner.dx,
+          top: corner.dy,
+          width: _handle,
+          height: _handle,
+          child: GestureDetector(
+            key: const ValueKey('signature_handle'),
+            behavior: HitTestBehavior.opaque,
+            onPanUpdate: (d) => onChanged((now) => now.scaled(
+                now.rectIn(size).width + 2 * d.delta.dx / size.width)),
+            child: Center(
+              child: Container(
+                width: 20,
+                height: 20,
+                decoration: BoxDecoration(
+                  color: color,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white, width: 2),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ]);
+    });
+  }
+}
+
 /// 署名シート：フォーム入力＋署名の作成（F41：手書き／文字／画像／保存済み）
 class _SignSheet extends StatefulWidget {
   const _SignSheet({
@@ -1994,6 +2412,7 @@ class _SignSheet extends StatefulWidget {
     required this.onSignatureReady,
     this.savedSignatures = const [],
     this.onDeleteSaved,
+    this.onUndo,
   });
 
   final List<FormFieldInfo> fields;
@@ -2002,6 +2421,7 @@ class _SignSheet extends StatefulWidget {
   final Future<void> Function(List<int> pngBytes, bool save) onSignatureReady;
   final List<File> savedSignatures;
   final Future<void> Function(File file)? onDeleteSaved;
+  final VoidCallback? onUndo; // 直前の署名の取り消し（できる時だけ）
 
   @override
   State<_SignSheet> createState() => _SignSheetState();
@@ -2080,8 +2500,17 @@ class _SignSheetState extends State<_SignSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // 中身が少ない時も、シートの幅を変えない
+              const SizedBox(width: double.infinity),
               const Text('フォームと署名',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              if (widget.onUndo != null)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.undo),
+                  title: const Text('直前の署名を取り消す'),
+                  onTap: widget.onUndo,
+                ),
               if (widget.fields.any((f) => !f.isText))
                 const Padding(
                   padding: EdgeInsets.only(top: 8),
@@ -2162,7 +2591,7 @@ class _SignSheetState extends State<_SignSheet> {
                   controller: _nameCtrl,
                   decoration: const InputDecoration(
                       labelText: '名前（署名になります）',
-                      hintText: '例：篠原 大河'),
+                      hintText: '例：山田 太郎'),
                   onChanged: (_) => setState(() {}),
                 ),
                 const SizedBox(height: 8),

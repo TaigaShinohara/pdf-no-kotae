@@ -15,12 +15,21 @@ subprojects {
     val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 }
+// file_picker 8.x は compileSdk 34 を宣言しているが、同じく使っている
+// flutter_plugin_android_lifecycle は 36 以上でのビルドを求める。
+// 低いものだけを 36 に引き上げる（targetSdk や動作には影響しない）。
+subprojects {
+    plugins.withId("com.android.library") {
+        extensions.configure<com.android.build.api.variant.LibraryAndroidComponentsExtension> {
+            finalizeDsl { android ->
+                if ((android.compileSdk ?: 0) < 36) android.compileSdk = 36
+            }
+        }
+    }
+}
 subprojects {
     project.evaluationDependsOn(":app")
 }
-
-// 注：file_picker 等が compileSdk 34 を宣言するため、SDK 側に
-// platforms;android-34 を追加済み（2026-12-02、dl.google.com から直接配置）。
 
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)

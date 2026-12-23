@@ -13,8 +13,8 @@ import 'pdf_ops.dart';
 
 /// 利用者向けの短いエラー文（C-5）。
 /// 例外オブジェクトの生文（英語・コード）は利用者に出さない。
-String friendlyErrorMessage(String what) =>
-    '$whatできませんでした。時間をおいて、もう一度試してください。';
+/// [what] は「送れませんでした」のように、起きたことをそのまま書く。
+String friendlyErrorMessage(String what) => '$what。もう一度試してください。';
 
 /// バイト数を人が読める形にする（例：3.2MB）
 String formatBytes(int bytes) {
@@ -158,12 +158,39 @@ class JobManager extends ChangeNotifier {
   }
 }
 
+/// 描画用にPDFを開く。
+/// Android の描画部品はパスワードを受け取っても使わず、付いた文書は必ず
+/// 失敗する。解除した一時ファイルを開き、開いた直後に消す
+/// （Android では、開いている間は消した後も読める）。
+Future<PdfDocument> openPdfForRender(String path, {String? password}) async {
+  if (!Platform.isAndroid || password == null || password.isEmpty) {
+    return PdfDocument.openFile(path, password: password);
+  }
+  return withUnlockedCopy(path, password, (f) => PdfDocument.openFile(f.path));
+}
+
+/// パスワードを外した一時コピーを [use] に渡し、終わったら必ず消す。
+Future<T> withUnlockedCopy<T>(
+    String path, String password, Future<T> Function(File file) use) async {
+  final plain = await PdfOps.removePasswordIsolated(
+      await File(path).readAsBytes(),
+      password: password);
+  final tmp = File(p.join((await getTemporaryDirectory()).path,
+      'unlocked_${DateTime.now().microsecondsSinceEpoch}.pdf'));
+  try {
+    await tmp.writeAsBytes(plain, flush: true);
+    return await use(tmp);
+  } finally {
+    if (await tmp.exists()) await tmp.delete();
+  }
+}
+
 /// pdfx でページを PNG にレンダリングする
 class PageRenderer {
   static Future<Uint8List?> renderPagePng(
       String path, int pageNumber, // 1-based
       {String? password, double scale = 2.0}) async {
-    final doc = await PdfDocument.openFile(path, password: password);
+    final doc = await openPdfForRender(path, password: password);
     try {
       return await _renderFromDoc(doc, pageNumber, scale);
     } finally {
@@ -172,14 +199,20 @@ class PageRenderer {
   }
 
   static Future<Uint8List?> _renderFromDoc(
-      PdfDocument doc, int pageNumber, double scale) async {
+      PdfDocument doc, int pageNumber, double scale,
+      {int? jpegQuality}) async {
     if (pageNumber < 1 || pageNumber > doc.pagesCount) return null;
     final page = await doc.getPage(pageNumber);
     try {
       final image = await page.render(
         width: page.width * scale,
         height: page.height * scale,
-        format: PdfPageImageFormat.png,
+        format: jpegQuality == null
+            ? PdfPageImageFormat.png
+            : PdfPageImageFormat.jpeg,
+        quality: jpegQuality ?? 100,
+        // 既定は透明。黒い背景のアプリで開くと文字が読めなくなる
+        backgroundColor: '#FFFFFF',
       );
       return image?.bytes;
     } finally {
@@ -190,18 +223,21 @@ class PageRenderer {
   /// 文書を1回だけ開いて、ページを順に描く（v1.5.0の最適化）。
   /// 従来はページごとに文書を開閉していたため、OCR・画像変換・圧縮など
   /// 全ページを描く処理でページ数分の開閉コストがかかっていた。
-  /// 各ページの結果は [onPage] に（1-based ページ番号, PNG）で渡す。
+  /// 各ページの結果は [onPage] に（1-based ページ番号, 画像）で渡す。
+  /// 画像は PNG。[jpegQuality] を渡すと JPEG になる。
   /// 文書のページ数を返す。
   static Future<int> renderAllPages(
     String path, {
     String? password,
     double scale = 2.0,
+    int? jpegQuality,
     required Future<void> Function(int pageNumber, Uint8List? png) onPage,
   }) async {
-    final doc = await PdfDocument.openFile(path, password: password);
+    final doc = await openPdfForRender(path, password: password);
     try {
       for (var i = 1; i <= doc.pagesCount; i++) {
-        final png = await _renderFromDoc(doc, i, scale);
+        final png =
+            await _renderFromDoc(doc, i, scale, jpegQuality: jpegQuality);
         await onPage(i, png);
       }
       return doc.pagesCount;
@@ -251,6 +287,23 @@ class DevicePdf {
   final String uri;
   final int size;
   final int modified; // epoch millis
+}
+
+/// 画面の端から始まる「戻る」の操作を、指定した範囲だけ止める。
+class SystemGestures {
+  static const _channel = MethodChannel('pdf_no_kotae/gestures');
+
+  static void keep(Rect area, double pixelRatio) => _send([
+        (area.left * pixelRatio).round(),
+        (area.top * pixelRatio).round(),
+        (area.right * pixelRatio).round(),
+        (area.bottom * pixelRatio).round(),
+      ]);
+
+  static void release() => _send(null);
+
+  static void _send(List<int>? area) =>
+      _channel.invokeMethod('exclude', area).catchError((_) => null);
 }
 
 class DeviceScanService {
@@ -324,8 +377,8 @@ class BatchConvert {
         await PageRenderer.renderAllPages(path,
             password: password, scale: 2.0, onPage: (pageNumber, png) async {
           if (png != null) {
-            final f = File(p.join(
-                store.exportsDir.path, '${doc.title}_$pageNumber.png'));
+            final f = await store.exportFile(
+                doc, '${safeFileName(doc.title)}_$pageNumber.png');
             await f.writeAsBytes(png);
             outputs.add(f.path);
           }
@@ -338,7 +391,7 @@ class BatchConvert {
       }
       var texts = await store.loadTexts(doc.id);
       if (texts.isEmpty) {
-        texts = await PdfOps.extractTexts(bytes, password: password);
+        texts = await PdfOps.extractTextsIsolated(bytes, password: password);
         if (texts.isNotEmpty) await store.saveTexts(doc.id, texts);
       }
       final hasText = texts.values.any((t) => t.trim().isNotEmpty);
@@ -353,7 +406,7 @@ class BatchConvert {
       if (format == BatchFormat.text) {
         final pages = texts.keys.toList()..sort();
         final text = pages.map((i) => texts[i] ?? '').join('\n\n');
-        final f = File(p.join(store.exportsDir.path, '${doc.title}.txt'));
+        final f = await store.exportFile(doc, '${safeFileName(doc.title)}.txt');
         await f.writeAsString(text);
         return (
           note: '一括変換が終わりました：テキストファイルを作りました',
@@ -362,7 +415,7 @@ class BatchConvert {
         );
       }
       final docx = DocxBuilder.build(texts);
-      final f = File(p.join(store.exportsDir.path, '${doc.title}.docx'));
+      final f = await store.exportFile(doc, '${safeFileName(doc.title)}.docx');
       await f.writeAsBytes(docx);
       return (
         note: '一括変換が終わりました：Wordファイルを作りました',

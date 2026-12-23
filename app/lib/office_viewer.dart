@@ -68,7 +68,7 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
       await widget.store.save();
     } catch (_) {
       if (mounted) {
-        setState(() => _error = friendlyErrorMessage('ファイルを開く'));
+        setState(() => _error = friendlyErrorMessage('ファイルを開けませんでした'));
       }
     }
   }
@@ -125,7 +125,7 @@ class _OfficeViewerScreenState extends State<OfficeViewerScreen> {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(friendlyErrorMessage('PDFを作る'))));
+            SnackBar(content: Text(friendlyErrorMessage('PDFを作れませんでした'))));
       }
     } finally {
       if (mounted) setState(() => _converting = false);

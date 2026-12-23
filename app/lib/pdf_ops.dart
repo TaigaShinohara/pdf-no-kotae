@@ -1,13 +1,16 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' as painting;
+import 'package:image/image.dart' as img;
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'core.dart';
+import 'pdf_structure.dart';
 
 /// isolate 用の入口（compute はトップレベル関数を要求する）
 Map<int, String> _extractTextsEntry((List<int>, String?) args) =>
@@ -40,6 +43,68 @@ class PdfOps {
       return PdfDocument(inputBytes: bytes, password: password);
     }
     return PdfDocument(inputBytes: bytes);
+  }
+
+  // ---------- 回転したページへの描画 ----------
+  // 読み込んだページへの描画は、ページの回転（/Rotate）を考慮しない。
+  // 画面で見えている向きの座標で描けるよう、ここで変換をまとめる。
+
+  /// 画面で見える向きのページの大きさ
+  static ui.Size visualSizeOf(PdfPage page) => switch (page.rotation) {
+        PdfPageRotateAngle.rotateAngle90 ||
+        PdfPageRotateAngle.rotateAngle270 =>
+          ui.Size(page.size.height, page.size.width),
+        _ => page.size,
+      };
+
+  /// 見えている向きの座標で [draw] に描かせる
+  static void _drawVisual(
+      PdfPage page, void Function(PdfGraphics g, ui.Size size) draw) {
+    final g = page.graphics;
+    final s = page.size;
+    g.save();
+    switch (page.rotation) {
+      case PdfPageRotateAngle.rotateAngle90:
+        g.translateTransform(0, s.height);
+        g.rotateTransform(-90);
+      case PdfPageRotateAngle.rotateAngle180:
+        g.translateTransform(s.width, s.height);
+        g.rotateTransform(180);
+      case PdfPageRotateAngle.rotateAngle270:
+        g.translateTransform(s.width, 0);
+        g.rotateTransform(90);
+      case PdfPageRotateAngle.rotateAngle0:
+        break;
+    }
+    draw(g, visualSizeOf(page));
+    g.restore();
+  }
+
+  /// 見えている向きの矩形を、ページ本来の座標（注釈用）へ写す
+  static ui.Rect _toPageRect(PdfPage page, ui.Rect v) {
+    final s = page.size;
+    return switch (page.rotation) {
+      PdfPageRotateAngle.rotateAngle90 =>
+        ui.Rect.fromLTWH(v.top, s.height - v.right, v.height, v.width),
+      PdfPageRotateAngle.rotateAngle180 => ui.Rect.fromLTWH(
+          s.width - v.right, s.height - v.bottom, v.width, v.height),
+      PdfPageRotateAngle.rotateAngle270 =>
+        ui.Rect.fromLTWH(s.width - v.bottom, v.left, v.height, v.width),
+      _ => v,
+    };
+  }
+
+  /// 全ページの見た目の大きさ（pt）
+  static Future<List<ui.Size>> pageSizes(List<int> bytes,
+      {String? password}) async {
+    final doc = _open(bytes, password: password);
+    try {
+      return [
+        for (var i = 0; i < doc.pages.count; i++) visualSizeOf(doc.pages[i])
+      ];
+    } finally {
+      doc.dispose();
+    }
   }
 
   static Future<PdfInfo> info(List<int> bytes, {String? password}) async {
@@ -79,8 +144,13 @@ class PdfOps {
       final doc = PdfDocument(inputBytes: bytes);
       doc.dispose();
       return false;
+    } on ArgumentError catch (e) {
+      // パスワード違いだけを「必要」とする。壊れたファイルまで含めると、
+      // 正解の無いパスワードを聞き続けてしまう
+      return e.name == 'password' ||
+          e.toString().toLowerCase().contains('password');
     } catch (_) {
-      return true;
+      return false;
     }
   }
 
@@ -102,7 +172,8 @@ class PdfOps {
       final extractor = PdfTextExtractor(doc);
       final result = <int, String>{};
       for (var i = 0; i < doc.pages.count; i++) {
-        result[i] = extractor.extractText(startPageIndex: i, endPageIndex: i);
+        final text = extractor.extractText(startPageIndex: i, endPageIndex: i);
+        result[i] = looksGarbled(text) ? '' : text;
       }
       return result;
     } finally {
@@ -175,10 +246,13 @@ class PdfOps {
     final doc = _open(bytes, password: password);
     try {
       final page = doc.pages[pageIndex];
-      final size = page.getClientSize();
-      final rect = ui.Rect.fromLTWH(rectRel[0] * size.width,
-          rectRel[1] * size.height, rectRel[2] * size.width, rectRel[3] * size.height);
-      page.graphics.drawImage(PdfBitmap(imageBytes), rect);
+      final bitmap = PdfBitmap(await normalizeImage(imageBytes));
+      _drawVisual(page, (g, size) {
+        g.drawImage(
+            bitmap,
+            ui.Rect.fromLTWH(rectRel[0] * size.width, rectRel[1] * size.height,
+                rectRel[2] * size.width, rectRel[3] * size.height));
+      });
       return await doc.save();
     } finally {
       doc.dispose();
@@ -236,56 +310,84 @@ class PdfOps {
     if (annotations.isEmpty) return bytes;
     final doc = _open(bytes, password: password);
     try {
-    for (final a in annotations) {
-      if (a.page < 0 || a.page >= doc.pages.count) continue;
-      final page = doc.pages[a.page];
-      final size = page.getClientSize();
-      double x(double v) => v * size.width;
-      double y(double v) => v * size.height;
-      switch (a.kind) {
-        case AnnKind.highlight:
-        case AnnKind.underline:
-        case AnnKind.strikethrough:
-          final ann = PdfTextMarkupAnnotation(
-            ui.Rect.fromLTWH(
-                x(a.rect[0]), y(a.rect[1]), x(a.rect[2]), y(a.rect[3])),
-            '',
-            a.kind == AnnKind.highlight
-                ? PdfColor(255, 235, 59)
-                : PdfColor(244, 67, 54),
-            opacity: a.kind == AnnKind.highlight ? 0.45 : 1.0,
-            setAppearance: true,
-            flags: [PdfAnnotationFlags.print],
-            textMarkupAnnotationType: switch (a.kind) {
-              AnnKind.highlight => PdfTextMarkupAnnotationType.highlight,
-              AnnKind.strikethrough =>
-                PdfTextMarkupAnnotationType.strikethrough,
-              _ => PdfTextMarkupAnnotationType.underline,
-            },
-          );
-          page.annotations.add(ann);
-        case AnnKind.note:
-          final ann = PdfPopupAnnotation(
-            ui.Rect.fromLTWH(x(a.rect[0]), y(a.rect[1]), 18, 18),
-            a.text ?? '',
-            color: PdfColor(255, 152, 0),
-            icon: PdfPopupIcon.note,
-            setAppearance: true,
-            flags: [PdfAnnotationFlags.print],
-          );
-          page.annotations.add(ann);
-        case AnnKind.stroke:
-          final pts = a.points ?? [];
-          final pen = PdfPen(PdfColor(33, 33, 33), width: 1.8);
-          for (var i = 0; i + 3 < pts.length; i += 2) {
-            page.graphics.drawLine(pen, ui.Offset(x(pts[i]), y(pts[i + 1])),
-                ui.Offset(x(pts[i + 2]), y(pts[i + 3])));
-          }
+      for (final a in annotations) {
+        if (a.page < 0 || a.page >= doc.pages.count) continue;
+        final page = doc.pages[a.page];
+        final size = visualSizeOf(page);
+        final rect = ui.Rect.fromLTWH(
+            a.rect[0] * size.width,
+            a.rect[1] * size.height,
+            a.rect[2] * size.width,
+            a.rect[3] * size.height);
+        final rotated = page.rotation != PdfPageRotateAngle.rotateAngle0;
+        switch (a.kind) {
+          case AnnKind.underline when rotated:
+          case AnnKind.strikethrough when rotated:
+            // 注釈の線は用紙基準で引かれ、回転ページでは縦線になってしまう
+            _drawVisual(page, (g, size) => _drawLineMark(g, size, a));
+          case AnnKind.highlight:
+          case AnnKind.underline:
+          case AnnKind.strikethrough:
+            page.annotations.add(PdfTextMarkupAnnotation(
+              _toPageRect(page, rect),
+              '',
+              a.kind == AnnKind.highlight
+                  ? PdfColor(255, 235, 59)
+                  : PdfColor(244, 67, 54),
+              opacity: a.kind == AnnKind.highlight ? 0.45 : 1.0,
+              setAppearance: true,
+              flags: [PdfAnnotationFlags.print],
+              textMarkupAnnotationType: switch (a.kind) {
+                AnnKind.highlight => PdfTextMarkupAnnotationType.highlight,
+                AnnKind.strikethrough =>
+                  PdfTextMarkupAnnotationType.strikethrough,
+                _ => PdfTextMarkupAnnotationType.underline,
+              },
+            ));
+          case AnnKind.note:
+            page.annotations.add(PdfPopupAnnotation(
+              _toPageRect(
+                  page, ui.Rect.fromLTWH(rect.left, rect.top, 18, 18)),
+              a.text ?? '',
+              color: PdfColor(255, 152, 0),
+              icon: PdfPopupIcon.note,
+              setAppearance: true,
+              flags: [PdfAnnotationFlags.print],
+            ));
+          case AnnKind.stroke:
+            _drawVisual(page, (g, size) => _drawStroke(g, size, a));
+        }
       }
-    }
-    return await doc.save();
+      return await doc.save();
     } finally {
       doc.dispose();
+    }
+  }
+
+  /// 下線・取り消し線
+  static void _drawLineMark(PdfGraphics g, ui.Size size, Annotation a) {
+    final y = (a.rect[1] +
+            (a.kind == AnnKind.strikethrough ? a.rect[3] / 2 : a.rect[3])) *
+        size.height;
+    g.drawLine(
+      PdfPen(PdfColor(244, 67, 54), width: 2),
+      ui.Offset(a.rect[0] * size.width, y),
+      ui.Offset((a.rect[0] + a.rect[2]) * size.width, y),
+    );
+  }
+
+  /// 手書きの線
+  static void _drawStroke(PdfGraphics g, ui.Size size, Annotation a) {
+    final pts = a.points ?? const <double>[];
+    final c = ui.Color(a.strokeColor);
+    final pen = PdfPen(
+        PdfColor((c.r * 255).round(), (c.g * 255).round(), (c.b * 255).round()),
+        width: 1.8);
+    for (var i = 0; i + 3 < pts.length; i += 2) {
+      g.drawLine(
+          pen,
+          ui.Offset(pts[i] * size.width, pts[i + 1] * size.height),
+          ui.Offset(pts[i + 2] * size.width, pts[i + 3] * size.height));
     }
   }
 
@@ -296,66 +398,51 @@ class PdfOps {
     if (annotations.isEmpty) return bytes;
     final doc = _open(bytes, password: password);
     try {
-    for (final a in annotations) {
-      if (a.page < 0 || a.page >= doc.pages.count) continue;
-      final page = doc.pages[a.page];
-      final size = page.getClientSize();
-      double x(double v) => v * size.width;
-      double y(double v) => v * size.height;
-      switch (a.kind) {
-        case AnnKind.highlight:
-          page.graphics.save();
-          page.graphics
-              .setTransparency(0.45);
-          page.graphics.drawRectangle(
-            brush: PdfSolidBrush(PdfColor(255, 235, 59)),
-            bounds: ui.Rect.fromLTWH(
-                x(a.rect[0]), y(a.rect[1]), x(a.rect[2]), y(a.rect[3])),
-          );
-          page.graphics.restore();
-        case AnnKind.underline:
-          page.graphics.drawLine(
-            PdfPen(PdfColor(244, 67, 54), width: 2),
-            ui.Offset(x(a.rect[0]), y(a.rect[1] + a.rect[3])),
-            ui.Offset(x(a.rect[0] + a.rect[2]), y(a.rect[1] + a.rect[3])),
-          );
-        case AnnKind.strikethrough:
-          page.graphics.drawLine(
-            PdfPen(PdfColor(244, 67, 54), width: 2),
-            ui.Offset(x(a.rect[0]), y(a.rect[1] + a.rect[3] / 2)),
-            ui.Offset(x(a.rect[0] + a.rect[2]), y(a.rect[1] + a.rect[3] / 2)),
-          );
-        case AnnKind.note:
-          page.graphics.drawRectangle(
-            brush: PdfSolidBrush(PdfColor(255, 152, 0)),
-            bounds: ui.Rect.fromLTWH(x(a.rect[0]), y(a.rect[1]), 14, 14),
-          );
-          if (a.text != null && a.text!.isNotEmpty) {
-            // A-3：メモ本文は画像化して貼る（日本語が消えない形）
-            final img = await renderNoteTextImage(a.text!,
-                fontFamily: noteFontFamily);
-            final scale = (size.width * 0.45) / img.width;
-            final w = img.width * scale;
-            final h = img.height * scale;
-            var left = x(a.rect[0]) + 16;
-            if (left + w > size.width) left = size.width - w - 4;
-            var top = y(a.rect[1]);
-            if (top + h > size.height) top = size.height - h - 4;
-            page.graphics.drawImage(
-              PdfBitmap(img.png),
-              ui.Rect.fromLTWH(left, top, w, h),
-            );
+      for (final a in annotations) {
+        if (a.page < 0 || a.page >= doc.pages.count) continue;
+        final page = doc.pages[a.page];
+        // A-3：メモ本文は画像化して貼る（日本語が消えない形）
+        final note = a.kind == AnnKind.note && (a.text ?? '').isNotEmpty
+            ? await renderNoteTextImage(a.text!, fontFamily: noteFontFamily)
+            : null;
+        _drawVisual(page, (g, size) {
+          double x(double v) => v * size.width;
+          double y(double v) => v * size.height;
+          switch (a.kind) {
+            case AnnKind.highlight:
+              g.save();
+              g.setTransparency(0.45);
+              g.drawRectangle(
+                brush: PdfSolidBrush(PdfColor(255, 235, 59)),
+                bounds: ui.Rect.fromLTWH(
+                    x(a.rect[0]), y(a.rect[1]), x(a.rect[2]), y(a.rect[3])),
+              );
+              g.restore();
+            case AnnKind.underline:
+            case AnnKind.strikethrough:
+              _drawLineMark(g, size, a);
+            case AnnKind.note:
+              g.drawRectangle(
+                brush: PdfSolidBrush(PdfColor(255, 152, 0)),
+                bounds: ui.Rect.fromLTWH(x(a.rect[0]), y(a.rect[1]), 14, 14),
+              );
+              if (note != null) {
+                final scale = (size.width * 0.45) / note.width;
+                final w = note.width * scale;
+                final h = note.height * scale;
+                var left = x(a.rect[0]) + 16;
+                if (left + w > size.width) left = size.width - w - 4;
+                var top = y(a.rect[1]);
+                if (top + h > size.height) top = size.height - h - 4;
+                g.drawImage(
+                    PdfBitmap(note.png), ui.Rect.fromLTWH(left, top, w, h));
+              }
+            case AnnKind.stroke:
+              _drawStroke(g, size, a);
           }
-        case AnnKind.stroke:
-          final pts = a.points ?? [];
-          final pen = PdfPen(PdfColor(33, 33, 33), width: 1.8);
-          for (var i = 0; i + 3 < pts.length; i += 2) {
-            page.graphics.drawLine(pen, ui.Offset(x(pts[i]), y(pts[i + 1])),
-                ui.Offset(x(pts[i + 2]), y(pts[i + 3])));
-          }
+        });
       }
-    }
-    return await doc.save();
+      return await doc.save();
     } finally {
       doc.dispose();
     }
@@ -389,79 +476,113 @@ class PdfOps {
         if (i < 0 || i >= doc.pages.count) continue;
         if (doc.pages.count > 1) doc.pages.removeAt(i);
       }
+      // 追記保存だと、消したページの中身がファイルに残ってしまう
+      doc.fileStructure.incrementalUpdate = false;
       return await doc.save();
     } finally {
       doc.dispose();
     }
   }
 
-  /// ページ順を新しい順序で作り直す（テンプレート複写方式）
+  /// ページを [newOrder] の順に並べ替える。
+  /// ページの向き・注釈・フォーム・目次・パスワードはそのまま残る。
   static Future<List<int>> reorderPages(
       List<int> bytes, List<int> newOrder,
       {String? password}) async {
-    final src = _open(bytes, password: password);
-    final out = PdfDocument();
+    final doc = _open(bytes, password: password);
     try {
-      out.pageSettings.margins.all = 0;
-      for (final idx in newOrder) {
-        final srcPage = src.pages[idx];
-        out.pageSettings.size = srcPage.size;
-        final page = out.pages.add();
-        page.graphics.drawPdfTemplate(
-            srcPage.createTemplate(), ui.Offset.zero);
+      final count = doc.pages.count;
+      if (newOrder.length != count || newOrder.toSet().length != count) {
+        throw ArgumentError('全ページを1回ずつ指定してください');
       }
-      return await out.save();
+      arrangePageTree(doc, newOrder);
+      return await doc.save();
     } finally {
-      out.dispose();
-      src.dispose();
+      doc.dispose();
     }
   }
 
-  /// 指定ページだけを抜き出した新しいPDF
+  /// 指定ページだけを抜き出した新しいPDF（パスワードは元のまま）
   static Future<List<int>> extractPages(
       List<int> bytes, List<int> pageIndexes,
       {String? password}) async {
-    return reorderPages(bytes, pageIndexes, password: password);
+    final doc = _open(bytes, password: password);
+    final int count;
+    try {
+      count = doc.pages.count;
+    } finally {
+      doc.dispose();
+    }
+    final keep = pageIndexes.where((i) => i >= 0 && i < count).toSet();
+    if (keep.isEmpty) throw ArgumentError('ページがありません');
+    return deletePages(bytes,
+        {for (var i = 0; i < count; i++) if (!keep.contains(i)) i},
+        password: password);
   }
 
-  /// 複数PDFの結合
+  /// 複数PDFの結合。1つ目を土台にし、後ろへ順に足す
   static Future<List<int>> merge(List<List<int>> sources) async {
-    final out = PdfDocument();
+    final doc = PdfDocument(inputBytes: sources.first);
     try {
-      out.pageSettings.margins.all = 0;
-      for (final bytes in sources) {
-        final src = PdfDocument(inputBytes: bytes);
-        try {
-          for (var i = 0; i < src.pages.count; i++) {
-            final srcPage = src.pages[i];
-            out.pageSettings.size = srcPage.size;
-            final page = out.pages.add();
-            page.graphics
-                .drawPdfTemplate(srcPage.createTemplate(), ui.Offset.zero);
-          }
-        } finally {
-          src.dispose();
-        }
+      _flattenTree(doc);
+      for (final bytes in sources.skip(1)) {
+        await _insertDocument(doc, bytes, doc.pages.count);
       }
-      return await out.save();
+      doc.fileStructure.incrementalUpdate = false;
+      return await doc.save();
     } finally {
-      out.dispose();
+      doc.dispose();
     }
   }
 
-  /// 画像ファイル群からPDFを作る（画像→PDF）
+  // ---------- 画像 ----------
+
+  /// PDFに入れられる形の画像にそろえる。
+  /// 写真の向き（EXIF）を反映し、JPEG/PNG 以外（WebP など）は PNG に直す。
+  static Future<List<int>> normalizeImage(List<int> bytes) async {
+    final data = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+    final isPng = data.length > 8 && data[0] == 0x89 && data[1] == 0x50;
+    if (isPng) return data;
+    final isJpeg = data.length > 3 && data[0] == 0xFF && data[1] == 0xD8;
+    if (isJpeg) {
+      final exif = img.decodeJpgExif(data);
+      final orientation = exif?.imageIfd.orientation ?? 1;
+      if (orientation == 1) return data;
+      final decoded = img.decodeJpg(data);
+      if (decoded == null) return data;
+      return img.encodeJpg(img.bakeOrientation(decoded), quality: 90);
+    }
+    final codec = await ui.instantiateImageCodec(data);
+    final frame = await codec.getNextFrame();
+    final png = await frame.image.toByteData(format: ui.ImageByteFormat.png);
+    frame.image.dispose();
+    codec.dispose();
+    return png!.buffer.asUint8List();
+  }
+
+  /// 画像1枚を、余白なしの1ページとして足す
+  static void _addImagePage(
+      PdfDocument doc, PdfBitmap bitmap, ui.Size size) {
+    doc.pageSettings.margins.all = 0;
+    // Syncfusion は size の縦横だけでは横向きにならない（orientation が正）
+    doc.pageSettings.orientation = size.width > size.height
+        ? PdfPageOrientation.landscape
+        : PdfPageOrientation.portrait;
+    doc.pageSettings.size = size;
+    final page = doc.pages.add();
+    page.graphics.drawImage(
+        bitmap, ui.Rect.fromLTWH(0, 0, size.width, size.height));
+  }
+
+  /// 画像ファイル群からPDFを作る。
+  /// 1枚ずつ読んで組み立てるため、全画像をメモリに抱えない。
   static Future<List<int>> imagesToPdf(List<File> images) async {
     final doc = PdfDocument();
     try {
-      doc.pageSettings.margins.all = 0;
-      for (final img in images) {
-        final bytes = await img.readAsBytes();
-        final bitmap = PdfBitmap(bytes);
-        doc.pageSettings.size =
-            ui.Size(bitmap.width.toDouble(), bitmap.height.toDouble());
-        final page = doc.pages.add();
-        page.graphics.drawImage(
-            bitmap, ui.Rect.fromLTWH(0, 0, page.getClientSize().width, page.getClientSize().height));
+      for (final f in images) {
+        final bitmap = PdfBitmap(await normalizeImage(await f.readAsBytes()));
+        _addImagePage(doc, bitmap,
+            ui.Size(bitmap.width.toDouble(), bitmap.height.toDouble()));
       }
       return await doc.save();
     } finally {
@@ -469,39 +590,28 @@ class PdfOps {
     }
   }
 
-  /// 画像バイト列群からPDFを作る（変換レンダリング結果の受け皿）
-  static Future<List<int>> imagesBytesToPdf(List<List<int>> images) async {
-    final doc = PdfDocument();
-    try {
-      doc.pageSettings.margins.all = 0;
-      for (final bytes in images) {
-        final bitmap = PdfBitmap(bytes);
-        doc.pageSettings.size =
-            ui.Size(bitmap.width.toDouble(), bitmap.height.toDouble());
-        final page = doc.pages.add();
-        page.graphics.drawImage(bitmap,
-            ui.Rect.fromLTWH(0, 0, page.getClientSize().width, page.getClientSize().height));
-      }
-      return await doc.save();
-    } finally {
-      doc.dispose();
-    }
-  }
+  static Future<List<int>> imagesFilesToPdf(List<File> images) =>
+      imagesToPdf(images);
 
-  /// 画像ファイル群からPDFを作る（v1.5.0）。
-  /// 1枚ずつ読んで組み立てるため、全画像をメモリに抱えない。
-  static Future<List<int>> imagesFilesToPdf(List<File> images) async {
+  /// 画像バイト列群からPDFを作る。
+  /// [pageSizes] を渡すと、その大きさのページにする（画像の解像度に引きずられない）。
+  /// [password] を渡すと、開くためのパスワードを付ける。
+  static Future<List<int>> imagesBytesToPdf(List<List<int>> images,
+      {List<ui.Size>? pageSizes,
+      String? password,
+      List<PdfPermissionsFlags>? permissions}) async {
     final doc = PdfDocument();
     try {
-      doc.pageSettings.margins.all = 0;
-      for (final img in images) {
-        final bytes = await img.readAsBytes();
-        final bitmap = PdfBitmap(bytes);
-        doc.pageSettings.size =
-            ui.Size(bitmap.width.toDouble(), bitmap.height.toDouble());
-        final page = doc.pages.add();
-        page.graphics.drawImage(bitmap,
-            ui.Rect.fromLTWH(0, 0, page.getClientSize().width, page.getClientSize().height));
+      for (var i = 0; i < images.length; i++) {
+        final bitmap = PdfBitmap(images[i]);
+        _addImagePage(
+            doc,
+            bitmap,
+            pageSizes?[i] ??
+                ui.Size(bitmap.width.toDouble(), bitmap.height.toDouble()));
+      }
+      if (password != null && password.isNotEmpty) {
+        _protect(doc, password, permissions);
       }
       return await doc.save();
     } finally {
@@ -510,43 +620,84 @@ class PdfOps {
   }
 
   // ---------- ページ挿入（F26） ----------
-  // 挿入はテンプレート複写で文書を作り直す（並べ替えと同じ方式）。
-  // フォームや目次は引き継がれないので、呼び出し側で事前に知らせること。
+  // 元の文書に直接ページを足す。元のページのフォーム・目次・
+  // パスワードはそのまま残る。
 
-  static void _copyPageInto(PdfDocument out, PdfPage srcPage) {
-    out.pageSettings.size = srcPage.size;
-    final page = out.pages.add();
-    page.graphics.drawPdfTemplate(srcPage.createTemplate(), ui.Offset.zero);
+  /// 入れ子のページツリーは挿入位置がずれるため、先に1段へ平らにする
+  static void _flattenTree(PdfDocument doc) => arrangePageTree(
+      doc, List<int>.generate(doc.pages.count, (i) => i));
+
+  static PdfPage _insertPage(PdfDocument doc, int at, ui.Size size) =>
+      doc.pages.insert(at, size, PdfMargins()..all = 0);
+
+  static ui.Size _neighborSize(PdfDocument doc, int at) =>
+      visualSizeOf(doc.pages[(at > 0 ? at - 1 : 0).clamp(0, doc.pages.count - 1)]);
+
+  /// 別PDFの全ページを [at] の位置へ写す。入れたページ数を返す
+  static Future<int> _insertDocument(
+      PdfDocument doc, List<int> bytes, int at,
+      {String? password}) async {
+    final other = _open(await _flattenInteractive(bytes, password: password));
+    try {
+      for (var i = 0; i < other.pages.count; i++) {
+        final src = other.pages[i];
+        final s = src.size;
+        final page = _insertPage(doc, at + i, visualSizeOf(src));
+        final g = page.graphics;
+        g.save();
+        switch (src.rotation) {
+          case PdfPageRotateAngle.rotateAngle90:
+            g.translateTransform(s.height, 0);
+            g.rotateTransform(90);
+          case PdfPageRotateAngle.rotateAngle180:
+            g.translateTransform(s.width, s.height);
+            g.rotateTransform(180);
+          case PdfPageRotateAngle.rotateAngle270:
+            g.translateTransform(0, s.width);
+            g.rotateTransform(-90);
+          case PdfPageRotateAngle.rotateAngle0:
+            break;
+        }
+        g.drawPdfTemplate(src.createTemplate(), ui.Offset.zero);
+        g.restore();
+      }
+      return other.pages.count;
+    } finally {
+      other.dispose();
+    }
+  }
+
+  /// フォームの記入内容と注釈を、ページの絵として固定する。
+  /// ページの複写では中身の絵しか写らず、記入内容や署名が消えるため。
+  static Future<List<int>> _flattenInteractive(List<int> bytes,
+      {String? password}) async {
+    final doc = _open(bytes, password: password);
+    try {
+      if (password != null && password.isNotEmpty) _unprotect(doc);
+      if (doc.form.fields.count > 0) doc.form.flattenAllFields();
+      for (var i = 0; i < doc.pages.count; i++) {
+        final annotations = doc.pages[i].annotations;
+        if (annotations.count > 0) annotations.flattenAllAnnotations();
+      }
+      return await doc.save();
+    } finally {
+      doc.dispose();
+    }
   }
 
   /// [atIndex] の位置（0-based、そのページの前）に空白ページを [count] 枚挿入
   static Future<List<int>> insertBlankPages(List<int> bytes, int atIndex,
       {int count = 1, String? password}) async {
-    final src = _open(bytes, password: password);
-    final out = PdfDocument();
+    final doc = _open(bytes, password: password);
     try {
-      out.pageSettings.margins.all = 0;
-      final neighbor =
-          src.pages[atIndex > 0 ? atIndex - 1 : 0];
-      for (var i = 0; i < src.pages.count; i++) {
-        if (i == atIndex) {
-          for (var k = 0; k < count; k++) {
-            out.pageSettings.size = neighbor.size;
-            out.pages.add();
-          }
-        }
-        _copyPageInto(out, src.pages[i]);
+      _flattenTree(doc);
+      final size = _neighborSize(doc, atIndex);
+      for (var k = 0; k < count; k++) {
+        _insertPage(doc, atIndex, size);
       }
-      if (atIndex >= src.pages.count) {
-        for (var k = 0; k < count; k++) {
-          out.pageSettings.size = neighbor.size;
-          out.pages.add();
-        }
-      }
-      return await out.save();
+      return await doc.save();
     } finally {
-      out.dispose();
-      src.dispose();
+      doc.dispose();
     }
   }
 
@@ -554,40 +705,24 @@ class PdfOps {
   static Future<List<int>> insertImagePages(
       List<int> bytes, List<List<int>> imageBytesList, int atIndex,
       {String? password}) async {
-    final src = _open(bytes, password: password);
-    final out = PdfDocument();
+    final doc = _open(bytes, password: password);
     try {
-      out.pageSettings.margins.all = 0;
-      final neighbor = src.pages[atIndex > 0 ? atIndex - 1 : 0];
-
-      void insertImages() {
-        for (final imgBytes in imageBytesList) {
-          final bitmap = PdfBitmap(imgBytes);
-          out.pageSettings.size = neighbor.size;
-          final page = out.pages.add();
-          final size = page.getClientSize();
-          final scale = (size.width / bitmap.width) <
-                  (size.height / bitmap.height)
-              ? (size.width / bitmap.width)
-              : (size.height / bitmap.height);
-          final w = bitmap.width * scale;
-          final h = bitmap.height * scale;
-          page.graphics.drawImage(
-              bitmap,
-              ui.Rect.fromLTWH(
-                  (size.width - w) / 2, (size.height - h) / 2, w, h));
-        }
+      _flattenTree(doc);
+      final size = _neighborSize(doc, atIndex);
+      for (var k = 0; k < imageBytesList.length; k++) {
+        final bitmap = PdfBitmap(await normalizeImage(imageBytesList[k]));
+        final scale = math.min(
+            size.width / bitmap.width, size.height / bitmap.height);
+        final w = bitmap.width * scale;
+        final h = bitmap.height * scale;
+        _insertPage(doc, atIndex + k, size).graphics.drawImage(
+            bitmap,
+            ui.Rect.fromLTWH(
+                (size.width - w) / 2, (size.height - h) / 2, w, h));
       }
-
-      for (var i = 0; i < src.pages.count; i++) {
-        if (i == atIndex) insertImages();
-        _copyPageInto(out, src.pages[i]);
-      }
-      if (atIndex >= src.pages.count) insertImages();
-      return await out.save();
+      return await doc.save();
     } finally {
-      out.dispose();
-      src.dispose();
+      doc.dispose();
     }
   }
 
@@ -595,27 +730,14 @@ class PdfOps {
   static Future<List<int>> insertPdfPages(
       List<int> bytes, List<int> otherBytes, int atIndex,
       {String? password, String? otherPassword}) async {
-    final src = _open(bytes, password: password);
-    final other = _open(otherBytes, password: otherPassword);
-    final out = PdfDocument();
+    final doc = _open(bytes, password: password);
     try {
-      out.pageSettings.margins.all = 0;
-      void insertOther() {
-        for (var i = 0; i < other.pages.count; i++) {
-          _copyPageInto(out, other.pages[i]);
-        }
-      }
-
-      for (var i = 0; i < src.pages.count; i++) {
-        if (i == atIndex) insertOther();
-        _copyPageInto(out, src.pages[i]);
-      }
-      if (atIndex >= src.pages.count) insertOther();
-      return await out.save();
+      _flattenTree(doc);
+      await _insertDocument(doc, otherBytes, atIndex,
+          password: otherPassword);
+      return await doc.save();
     } finally {
-      out.dispose();
-      other.dispose();
-      src.dispose();
+      doc.dispose();
     }
   }
 
@@ -702,18 +824,18 @@ class PdfOps {
     try {
       final bitmap = PdfBitmap(pngBytes);
       for (var i = 0; i < doc.pages.count; i++) {
-        final page = doc.pages[i];
-        final size = page.getClientSize();
-        var w = size.width * 0.85;
-        var h = w * bitmap.height / bitmap.width;
-        if (h > size.height * 0.75) {
-          h = size.height * 0.75;
-          w = h * bitmap.width / bitmap.height;
-        }
-        page.graphics.drawImage(
-            bitmap,
-            ui.Rect.fromLTWH(
-                (size.width - w) / 2, (size.height - h) / 2, w, h));
+        _drawVisual(doc.pages[i], (g, size) {
+          var w = size.width * 0.85;
+          var h = w * bitmap.height / bitmap.width;
+          if (h > size.height * 0.75) {
+            h = size.height * 0.75;
+            w = h * bitmap.width / bitmap.height;
+          }
+          g.drawImage(
+              bitmap,
+              ui.Rect.fromLTWH(
+                  (size.width - w) / 2, (size.height - h) / 2, w, h));
+        });
       }
       return await doc.save();
     } finally {
@@ -733,17 +855,18 @@ class PdfOps {
       final brush = PdfSolidBrush(PdfColor(117, 117, 117));
       final count = doc.pages.count;
       for (var i = 0; i < count; i++) {
-        final page = doc.pages[i];
-        final size = page.getClientSize();
         final text = '${i + 1} / $count';
         final tw = font.measureString(text).width;
-        final x = switch (position) {
-          PageNumberPosition.bottomCenter => (size.width - tw) / 2,
-          PageNumberPosition.bottomRight => size.width - tw - 36,
-          PageNumberPosition.bottomLeft => 36.0,
-        };
-        page.graphics.drawString(text, font,
-            brush: brush, bounds: ui.Rect.fromLTWH(x, size.height - 26, tw + 4, 14));
+        _drawVisual(doc.pages[i], (g, size) {
+          final x = switch (position) {
+            PageNumberPosition.bottomCenter => (size.width - tw) / 2,
+            PageNumberPosition.bottomRight => size.width - tw - 36,
+            PageNumberPosition.bottomLeft => 36.0,
+          };
+          g.drawString(text, font,
+              brush: brush,
+              bounds: ui.Rect.fromLTWH(x, size.height - 26, tw + 4, 14));
+        });
       }
       return await doc.save();
     } finally {
@@ -808,14 +931,14 @@ class PdfOps {
       final bitmap = PdfBitmap(stampPng);
       for (final i in pageIndexes) {
         if (i < 0 || i >= doc.pages.count) continue;
-        final page = doc.pages[i];
-        final size = page.getClientSize();
-        final w = size.width * 0.26;
-        final h = w * bitmap.height / bitmap.width;
-        page.graphics.drawImage(
-            bitmap,
-            ui.Rect.fromLTWH(
-                size.width - w - size.width * 0.05, size.height * 0.04, w, h));
+        _drawVisual(doc.pages[i], (g, size) {
+          final w = size.width * 0.26;
+          final h = w * bitmap.height / bitmap.width;
+          g.drawImage(
+              bitmap,
+              ui.Rect.fromLTWH(size.width - w - size.width * 0.05,
+                  size.height * 0.04, w, h));
+        });
       }
       return await doc.save();
     } finally {
@@ -879,27 +1002,44 @@ class PdfOps {
     }
   }
 
-  /// パスワードを設定する（開く用＝所有者用は同じ文字列にし、権限を付ける）
+  /// 開く用のパスワードと権限を付ける。
+  /// 所有者用は推測できない別の値にする。同じにすると、開いた人が全員
+  /// 所有者として扱われ、印刷やコピーの制限が効かない。
+  static void _protect(PdfDocument doc, String password,
+      List<PdfPermissionsFlags>? permissions) {
+    final random = math.Random.secure();
+    doc.security.algorithm = PdfEncryptionAlgorithm.aesx128Bit;
+    doc.security.userPassword = password;
+    doc.security.ownerPassword = base64Url
+        .encode(List<int>.generate(24, (_) => random.nextInt(256)));
+    _setPermissions(doc, permissions ?? allPermissionFlags);
+  }
+
+  static void _unprotect(PdfDocument doc) {
+    doc.security.userPassword = '';
+    doc.security.ownerPassword = '';
+    _setPermissions(doc, const []);
+  }
+
+  static void _setPermissions(
+      PdfDocument doc, List<PdfPermissionsFlags> want) {
+    final perms = doc.security.permissions;
+    for (final f in [...allPermissionFlags, PdfPermissionsFlags.none]) {
+      perms.remove(f);
+    }
+    perms.addAll(want.isEmpty ? const [PdfPermissionsFlags.none] : want);
+  }
+
+  /// パスワードを設定する
   static Future<List<int>> setPassword(List<int> bytes,
       {String? currentPassword,
       required String newPassword,
       List<PdfPermissionsFlags>? permissions}) async {
     final doc = _open(bytes, password: currentPassword);
     try {
-      doc.security.algorithm = PdfEncryptionAlgorithm.aesx128Bit;
-      doc.security.userPassword = newPassword;
-      doc.security.ownerPassword = newPassword;
-      final perms = doc.security.permissions;
-      for (final f in allPermissionFlags) {
-        perms.remove(f);
-      }
-      perms.remove(PdfPermissionsFlags.none);
-      final want = permissions ?? allPermissionFlags;
-      if (want.isEmpty) {
-        perms.add(PdfPermissionsFlags.none);
-      } else {
-        perms.addAll(want);
-      }
+      _protect(doc, newPassword, permissions);
+      // 追記保存だと、暗号化前の中身がファイルに残る
+      doc.fileStructure.incrementalUpdate = false;
       return await doc.save();
     } finally {
       doc.dispose();
@@ -911,20 +1051,21 @@ class PdfOps {
       {required String password}) async {
     final doc = _open(bytes, password: password);
     try {
-      doc.security.userPassword = '';
-      doc.security.ownerPassword = '';
-      final perms = doc.security.permissions;
-      for (final f in allPermissionFlags) {
-        perms.remove(f);
-      }
-      var hasNone = false;
-      perms.forEach((f) => hasNone = hasNone || f == PdfPermissionsFlags.none);
-      if (!hasNone) perms.add(PdfPermissionsFlags.none);
+      _unprotect(doc);
+      doc.fileStructure.incrementalUpdate = false;
       return await doc.save();
     } finally {
       doc.dispose();
     }
   }
+
+  /// 画面を固めないよう、裏で外す
+  static Future<List<int>> removePasswordIsolated(List<int> bytes,
+          {required String password}) =>
+      compute(_removePasswordEntry, (bytes, password));
+
+  static Future<List<int>> _removePasswordEntry((List<int>, String) args) =>
+      removePassword(args.$1, password: args.$2);
 
   // ---------- 圧縮（F62） ----------
 
@@ -934,6 +1075,9 @@ class PdfOps {
     final doc = _open(bytes, password: password);
     try {
       doc.compressionLevel = PdfCompressionLevel.best;
+      markUncompressedStreams(doc);
+      // 編集のたびに溜まった古い版を捨てる
+      doc.fileStructure.incrementalUpdate = false;
       return await doc.save();
     } finally {
       doc.dispose();
@@ -949,6 +1093,10 @@ enum PageNumberPosition { bottomCenter, bottomRight, bottomLeft }
 
 /// 最小構成の DOCX 生成（段落テキストのみの簡易版）
 class DocxBuilder {
+  /// XML に書けない制御文字。混ざると Word が「破損」と判断して開けない
+  static final _notXml = RegExp(
+      '[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\uFFFE\\uFFFF]');
+
   static List<int> build(Map<int, String> pageTexts) {
     final pages = pageTexts.keys.toList()..sort();
     final buf = StringBuffer();
@@ -957,6 +1105,7 @@ class DocxBuilder {
     for (final pg in pages) {
       for (final line in pageTexts[pg]!.split('\n')) {
         final esc = line
+            .replaceAll(_notXml, '')
             .replaceAll('&', '&amp;')
             .replaceAll('<', '&lt;')
             .replaceAll('>', '&gt;');
