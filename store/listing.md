@@ -62,6 +62,6 @@ PDFのこたえ
 
 ## 素材ファイル
 - icon-512.png：ストア用アイコン（512×512）
-- feature-graphic.png：フィーチャーグラフィック（1024×500）
+- feature-graphic.png：フィーチャーグラフィック（1024×500）。書き出しは `design/icon/feature_graphic.py`
 - screenshots/：仮置き（golden）。提出前に実機で撮り直す
 - app-release.aab：Play 提出用バンドル（ビルド後に配置）
