@@ -9,7 +9,7 @@ import 'package:pdf_no_kotae/shelf.dart';
 
 import 'release_fix_test.dart' show makePdf, flushUntil;
 
-/// v1.6.1 回帰テスト：入り口「紙をスキャンして送りたい」の導線。
+/// v1.6.1 回帰テスト：入り口「スキャン」の導線。
 ///
 /// 実機クラッシュ（v1.6.0）の本体はネイティブ側（ML Kit ロガーが参照する
 /// CCTDestination が依存除外で消え、NoClassDefFoundError）で、そちらは
@@ -74,7 +74,7 @@ void main() {
       ),
     ));
     await tester.pump();
-    expect(find.text('紙をスキャンして送りたい'), findsOneWidget);
+    expect(find.text('スキャン'), findsOneWidget);
   }
 
   testWidgets('スキャン成功：取り込まれてそのまま開く先へ渡る', (tester) async {
@@ -99,7 +99,7 @@ void main() {
     PdfDoc? opened;
     await pumpShelf(tester, onOpen: (doc) => opened = doc);
 
-    await tester.tap(find.text('紙をスキャンして送りたい'));
+    await tester.tap(find.text('スキャン'));
     // 取り込み（実IO）が終わるまで進める
     for (var i = 0; i < 40 && opened == null; i++) {
       await tester.runAsync(
@@ -127,7 +127,7 @@ void main() {
     PdfDoc? opened;
     await pumpShelf(tester, onOpen: (doc) => opened = doc);
 
-    await tester.tap(find.text('紙をスキャンして送りたい'));
+    await tester.tap(find.text('スキャン'));
     await flushUntil(
         tester, find.text('スキャンできませんでした。もう一度試してください。'));
 
@@ -136,7 +136,7 @@ void main() {
     expect(opened, isNull);
     // アプリは生きていて本棚のまま
     expect(find.byType(ShelfScreen), findsOneWidget);
-    expect(find.text('紙をスキャンして送りたい'), findsOneWidget);
+    expect(find.text('スキャン'), findsOneWidget);
     await tester.pump(const Duration(seconds: 10));
     await tester.pumpWidget(const SizedBox());
   });
@@ -154,7 +154,7 @@ void main() {
     PdfDoc? opened;
     await pumpShelf(tester, onOpen: (doc) => opened = doc);
 
-    await tester.tap(find.text('紙をスキャンして送りたい'));
+    await tester.tap(find.text('スキャン'));
     for (var i = 0; i < 20; i++) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)));

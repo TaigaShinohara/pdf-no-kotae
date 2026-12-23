@@ -5,8 +5,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import 'core.dart';
+import 'desk_parts.dart';
 import 'pdf_ops.dart';
 import 'services.dart';
+import 'theme.dart';
 
 /// ページ操作の実行前確認に出す文面（UX-01）。
 /// 一緒に消える印がある時と、取り消せない時だけ、その旨を先に伝える。
@@ -423,68 +425,70 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     }
   }
 
-  /// 操作バーのボタン（アイコン＋文字ラベル。UX-08：初見でも意味が読める形）
-  Widget _opButton(
-      IconData icon, String label, VoidCallback? onPressed, Color? color) {
-    final c = onPressed == null ? Colors.grey : color;
-    return Expanded(
-      child: InkWell(
-        onTap: onPressed,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 24, color: c),
-              const SizedBox(height: 2),
-              Text(label, style: TextStyle(fontSize: 12, color: c)),
-            ],
-          ),
-        ),
+  /// 紙はページの縦横比のまま置く（横長や回転したページを切らない）
+  Widget _pageThumb(AsyncSnapshot<List<int>?> snap, {required bool selected}) {
+    final data = snap.data;
+    if (data == null) {
+      return PaperSheet(
+          selected: selected,
+          icon: snap.connectionState == ConnectionState.done
+              ? Icons.description_outlined
+              : null);
+    }
+    return Center(
+      child: Container(
+        decoration: const BoxDecoration(boxShadow: smallPaperShadow),
+        foregroundDecoration: selected
+            ? BoxDecoration(border: Border.all(color: AppColors.ink, width: 3))
+            : null,
+        child: Image.memory(Uint8List.fromList(data),
+            fit: BoxFit.contain, gaplessPlayback: true),
       ),
     );
   }
 
-  /// 選択中だけ出す、文字ラベル付きの操作バー（UX-08）
+  /// 選択中だけ道具を出す。文字ラベル付き（UX-08）
   Widget _actionBar() {
     final single = _selected.length == 1 ? _selected.first : null;
-    return Material(
-      elevation: 8,
-      child: SafeArea(
-        top: false,
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
         child: _selected.isEmpty
-            ? const Padding(
-                padding: EdgeInsets.symmetric(vertical: 14, horizontal: 16),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: Text('ページをタップして選んでください',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 13, color: Colors.grey)),
+            ? const Text('ページをタップして選んでください',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, color: AppColors.sub))
+            : InkBar(
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  child: Row(children: [
+                    InkBarButton(
+                        icon: Icons.rotate_right,
+                        label: '回転',
+                        onTap: single == null ? null : _rotate),
+                    InkBarButton(
+                        icon: Icons.arrow_back,
+                        label: '前へ',
+                        onTap: single == null || single == 0
+                            ? null
+                            : () => _move(-1)),
+                    InkBarButton(
+                        icon: Icons.arrow_forward,
+                        label: '後へ',
+                        onTap: single == null || single >= doc.pageCount - 1
+                            ? null
+                            : () => _move(1)),
+                    InkBarButton(
+                        icon: Icons.content_cut,
+                        label: '抜き出し',
+                        onTap: _extract),
+                    InkBarButton(
+                        icon: Icons.delete_outline,
+                        label: '消す',
+                        onTap: _delete),
+                  ]),
                 ),
-              )
-            : Row(
-                children: [
-                  _opButton(Icons.rotate_right, '回転',
-                      _busy || single == null ? null : _rotate, null),
-                  _opButton(
-                      Icons.arrow_upward,
-                      '前へ',
-                      _busy || single == null || single == 0
-                          ? null
-                          : () => _move(-1),
-                      null),
-                  _opButton(
-                      Icons.arrow_downward,
-                      '後へ',
-                      _busy || single == null || single >= doc.pageCount - 1
-                          ? null
-                          : () => _move(1),
-                      null),
-                  _opButton(Icons.content_cut, '抜き出し',
-                      _busy ? null : _extract, null),
-                  _opButton(
-                      Icons.delete, '消す', _busy ? null : _delete, Colors.red),
-                ],
               ),
       ),
     );
@@ -496,8 +500,10 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
     return PopScope(
       canPop: !_busy,
       child: Scaffold(
+      backgroundColor: AppColors.desk,
       appBar: AppBar(
-        title: Text('ページ操作（${_selected.length}件 選択中）'),
+        title: Text(
+            _selected.isEmpty ? 'ページ' : '${_selected.length}ページ 選択中'),
         actions: [
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert),
@@ -524,45 +530,40 @@ class _PageOpsScreenState extends State<PageOpsScreen> {
       body: _busy
           ? const Center(child: CircularProgressIndicator())
           : GridView.builder(
-              padding: const EdgeInsets.all(8),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 3,
-                  childAspectRatio: 0.72,
-                  crossAxisSpacing: 8,
-                  mainAxisSpacing: 8),
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: 150,
+                  childAspectRatio: 0.64,
+                  crossAxisSpacing: 16,
+                  mainAxisSpacing: 12),
               itemCount: doc.pageCount,
               itemBuilder: (c, i) {
                 final selected = _selected.contains(i);
-                return InkWell(
-                  onTap: () => setState(() {
-                    selected ? _selected.remove(i) : _selected.add(i);
-                  }),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      border: Border.all(
-                          color: selected ? Colors.blue : Colors.grey.shade300,
-                          width: selected ? 3 : 1),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Column(
-                      children: [
-                        Expanded(
-                          child: FutureBuilder<List<int>?>(
-                            future: _thumbFor(i + 1),
-                            builder: (c, snap) {
-                              if (snap.hasData && snap.data != null) {
-                                return Image.memory(Uint8List.fromList(snap.data!),
-                                    fit: BoxFit.contain);
-                              }
-                              return const Center(
-                                  child: Icon(Icons.picture_as_pdf));
-                            },
-                          ),
+                return Semantics(
+                  selected: selected,
+                  child: InkWell(
+                    onTap: () => setState(() {
+                      selected ? _selected.remove(i) : _selected.add(i);
+                    }),
+                    child: Column(children: [
+                      Expanded(
+                        child: FutureBuilder<List<int>?>(
+                          future: _thumbFor(i + 1),
+                          builder: (c, snap) =>
+                              _pageThumb(snap, selected: selected),
                         ),
-                        Text('${i + 1}',
-                            style: const TextStyle(fontSize: 12)),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text('${i + 1}',
+                          style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: selected
+                                  ? FontWeight.w700
+                                  : FontWeight.w400,
+                              color: selected
+                                  ? AppColors.ink
+                                  : AppColors.sub)),
+                    ]),
                   ),
                 );
               },

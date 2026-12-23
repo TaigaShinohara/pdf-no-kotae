@@ -9,117 +9,131 @@ import 'package:pdf_no_kotae/pdf_ops.dart';
 import 'package:pdf_no_kotae/reader.dart';
 import 'package:pdf_no_kotae/services.dart';
 import 'package:pdf_no_kotae/shelf.dart';
+import 'package:pdf_no_kotae/theme.dart';
 import 'package:pdf_no_kotae/tool_sheet.dart';
 
-ToolActions dummyActions({void Function(String)? onTap}) {
-  return ToolActions(
-    onWrite: () => onTap?.call('write'),
-    onSign: () => onTap?.call('sign'),
-    onPages: () => onTap?.call('pages'),
-    onSend: () => onTap?.call('send'),
-    onOcr: () => onTap?.call('ocr'),
-    onConvert: () => onTap?.call('convert'),
-    onImageToPdf: () => onTap?.call('image'),
-    onReadAloud: () => onTap?.call('tts'),
-    onToggleKeepAwake: () => onTap?.call('awake'),
-    onSecurity: () => onTap?.call('security'),
-    onCompress: () => onTap?.call('compress'),
-    onToggleSpread: () => onTap?.call('spread'),
-    onScan: () => onTap?.call('scan'),
-  );
-}
+ToolSheet toolSheet({void Function(String)? onTap}) => ToolSheet(
+      onOcr: () => onTap?.call('ocr'),
+      onConvert: () => onTap?.call('convert'),
+      onCompress: () => onTap?.call('compress'),
+      onSecurity: () => onTap?.call('security'),
+      onScan: () => onTap?.call('scan'),
+      onImageToPdf: () => onTap?.call('image'),
+    );
+
+ReaderBottomBar bottomBar(
+        {void Function(String)? onTap, ValueChanged<int>? onJump}) =>
+    ReaderBottomBar(
+      page: 2,
+      pageCount: 10,
+      onJump: onJump ?? (_) {},
+      onWrite: () => onTap?.call('書く'),
+      onSign: () => onTap?.call('署名'),
+      onPages: () => onTap?.call('ページ'),
+      onSend: () => onTap?.call('送る'),
+      onMore: () => onTap?.call('その他'),
+    );
 
 void main() {
-  testWidgets('ツールシート：1段目4種と2段目が見え、タップが届く', (tester) async {
+  testWidgets('その他の道具：全部見えて、タップが届く', (tester) async {
     String? tapped;
     await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: ToolSheet(actions: dummyActions(onTap: (v) => tapped = v))),
+      home: Scaffold(body: toolSheet(onTap: (v) => tapped = v)),
     ));
-    expect(find.text('書く'), findsOneWidget);
-    expect(find.text('署名'), findsOneWidget);
-    expect(find.text('ページ'), findsOneWidget);
-    expect(find.text('送る'), findsOneWidget);
     // B-5：専門用語「OCR」は単独で出さず「文字化」と平易化する
-    expect(find.text('文字化'), findsOneWidget);
-    expect(find.text('変換'), findsOneWidget);
-    expect(find.text('読み上げ'), findsOneWidget);
-    // v1.3.0：2段目に新機能（見開き／パスワード／圧縮／スキャン）が入る
-    expect(find.text('見開き'), findsOneWidget);
-    expect(find.text('パスワード'), findsOneWidget);
-    expect(find.text('圧縮'), findsOneWidget);
-    expect(find.text('スキャン'), findsOneWidget);
-    await tester.tap(find.text('署名'));
-    expect(tapped, 'sign');
-    await tester.tap(find.text('文字化'));
-    expect(tapped, 'ocr');
-    await tester.tap(find.text('パスワード'));
-    expect(tapped, 'security');
-    await tester.tap(find.text('圧縮'));
-    expect(tapped, 'compress');
-    await tester.tap(find.text('見開き'));
-    expect(tapped, 'spread');
-    await tester.tap(find.text('スキャン'));
-    expect(tapped, 'scan');
-    // UX-10：3行目は横長1タイルで「画面常時ON」が届く
-    expect(find.text('画面常時ON'), findsOneWidget);
-    await tester.tap(find.text('画面常時ON'));
-    expect(tapped, 'awake');
+    for (final (label, id) in const [
+      ('文字化', 'ocr'),
+      ('変換', 'convert'),
+      ('圧縮', 'compress'),
+      ('パスワード', 'security'),
+      ('スキャン', 'scan'),
+      ('画像→PDF', 'image'),
+    ]) {
+      await tester.tap(find.text(label));
+      expect(tapped, id);
+    }
   });
 
-  testWidgets('ツールシート golden', (tester) async {
+  testWidgets('その他の道具 golden', (tester) async {
     tester.view.physicalSize = const Size(800, 1000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: ToolSheet(actions: dummyActions())),
+      theme: lightTheme,
+      home: Scaffold(body: toolSheet()),
     ));
     await expectLater(find.byType(ToolSheet),
         matchesGoldenFile('goldens/tool_sheet.png'));
   });
 
-  testWidgets('読む画面の下バー：ページ表示とジャンプ', (tester) async {
-    int? jumped;
-    var cycled = 0;
+  testWidgets('読む画面の下：よく使う4つと「その他」が、1タップで届く', (tester) async {
+    String? tapped;
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
-        bottomNavigationBar: ReaderBottomBar(
-          page: 2,
-          pageCount: 10,
-          viewMode: 0,
-          onJump: (v) => jumped = v,
-          onCycleViewMode: () => cycled++,
-          onToggleDark: () {},
-          onOpenTools: () {},
-        ),
-      ),
+          bottomNavigationBar: bottomBar(onTap: (v) => tapped = v)),
     ));
-    expect(find.text('3 / 10'), findsOneWidget);
-    expect(find.text('道具'), findsOneWidget);
+    for (final label in ['書く', '署名', 'ページ', '送る', 'その他']) {
+      await tester.tap(find.text(label));
+      expect(tapped, label);
+    }
+  });
+
+  testWidgets('読む画面の下：ページ番号を触るとスライダーで移れる', (tester) async {
+    int? jumped;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+          bottomNavigationBar: bottomBar(onJump: (v) => jumped = v)),
+    ));
+    expect(find.byType(Slider), findsNothing);
+    await tester.tap(find.text('3 / 10'));
+    await tester.pump();
     await tester.drag(find.byType(Slider), const Offset(120, 0));
     await tester.pump();
     expect(jumped, isNotNull);
-    // v1.3.0：表示モード切替ボタン（ページめくり→縦→連続の循環）
-    expect(find.byTooltip('縦ページ送りにする'), findsOneWidget);
-    await tester.tap(find.byTooltip('縦ページ送りにする'));
-    expect(cycled, 1);
+    await tester.tap(find.text('3 / 10'));
+    await tester.pump();
+    expect(find.byType(Slider), findsNothing);
   });
 
-  testWidgets('読む画面の下バー：連続スクロール時は次の切替先がページめくり', (tester) async {
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        bottomNavigationBar: ReaderBottomBar(
-          page: 0,
-          pageCount: 5,
-          viewMode: 2,
-          onJump: (_) {},
-          onCycleViewMode: () {},
-          onToggleDark: () {},
-          onOpenTools: () {},
-        ),
-      ),
-    ));
-    expect(find.byTooltip('ページめくりにする'), findsOneWidget);
-    expect(find.byIcon(Icons.menu_book), findsOneWidget);
+  testWidgets('読み方：見え方を選べて、連続表示では見開きを選べない', (tester) async {
+    int? mode;
+    var spread = false;
+    var dark = false;
+    Widget sheet(int viewMode) => MaterialApp(
+          home: Scaffold(
+            body: ReadingSheet(
+              viewMode: viewMode,
+              spread: false,
+              dark: false,
+              keepAwake: false,
+              textMode: false,
+              bookmarked: false,
+              speaking: false,
+              onViewMode: (v) => mode = v,
+              onSpread: (v) => spread = v,
+              onDark: (v) => dark = v,
+              onKeepAwake: (_) {},
+              onTextMode: () {},
+              onBookmark: () {},
+              onOutline: () {},
+              onReadAloud: () {},
+            ),
+          ),
+        );
+    await tester.pumpWidget(sheet(0));
+    await tester.tap(find.text('連続'));
+    expect(mode, 2);
+    await tester.tap(find.text('見開き'));
+    expect(spread, isTrue);
+    await tester.tap(find.text('暗くする'));
+    expect(dark, isTrue);
+    for (final label in ['しおりを付ける', '目次としおり', '文字だけで読む', '読み上げ', '画面を消さない']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    spread = false;
+    await tester.pumpWidget(sheet(2));
+    await tester.tap(find.text('見開き'));
+    expect(spread, isFalse);
   });
 
   testWidgets('本棚：続きカードとリストが見える', (tester) async {
@@ -152,11 +166,13 @@ void main() {
       ),
     ));
     await tester.pump();
-    expect(find.text('続きから読む'), findsOneWidget);
+    expect(find.text('続きを読む'), findsOneWidget);
     // UX-07：続きの文書はカードだけに出て、リストに二重に出ない
     expect(find.text('契約書サンプル'), findsOneWidget);
     expect(find.text('取扱説明書'), findsOneWidget);
     expect(find.text('サンプル'), findsOneWidget);
+    await tester.ensureVisible(find.text('取扱説明書'));
+    await tester.pump();
     await tester.tap(find.text('取扱説明書'));
     expect(opened?.id, 'x2');
   });
@@ -295,6 +311,7 @@ void main() {
       lastOpenedAt: 100,
     ));
     await tester.pumpWidget(MaterialApp(
+      theme: lightTheme,
       home: ShelfScreen(
         store: store,
         jobs: JobManager(),
@@ -373,13 +390,15 @@ void main() {
     await tester.tap(find.text('フォルダ'));
     await tester.pump();
     // 未選択の間は全件リストではなく、フォルダを選ぶ画面
-    expect(find.text('フォルダを選んでください'), findsOneWidget);
     expect(find.text('仕事'), findsOneWidget);
     expect(find.text('レシピ'), findsNothing);
     // フォルダを選ぶと中身が出る
     await tester.tap(find.text('仕事'));
     await tester.pump();
-    expect(find.text('フォルダを選んでください'), findsNothing);
+    expect(find.byTooltip('フォルダの一覧に戻る'), findsOneWidget);
+    expect(find.text('レシピ'), findsNothing);
+    // 読みかけの文書も、フォルダの中では省かない（件数と合わせる）
+    expect(find.text('契約書'), findsNWidgets(2));
   });
 
   testWidgets('本棚：空の時は文字付き「PDFを開く」ボタンが出る（UX-13）',
@@ -474,10 +493,9 @@ void main() {
     ));
     await tester.pump();
     // MOCK_v1 §2：続きカードではなく試し読みの案内
-    expect(find.text('続きから読む'), findsNothing);
-    expect(find.text('まだ何もありません'), findsOneWidget);
-    expect(find.textContaining('試し読み用'), findsOneWidget);
-    expect(find.textContaining('自分のPDFは右上の'), findsOneWidget);
+    expect(find.text('続きを読む'), findsNothing);
+    expect(find.textContaining('試せます'), findsOneWidget);
+    expect(find.textContaining('自分のPDFは、下の「開く」'), findsOneWidget);
     await tester.tap(find.text('開いてみる'));
     expect(opened?.id, 's1');
   });
@@ -532,14 +550,11 @@ void main() {
       ),
     ));
     await tester.pump();
-    // 続きカード（主役）はそのまま残る
-    expect(find.text('続きから読む'), findsOneWidget);
-    // 入り口は機能名ではなく用事の言葉で3件
-    expect(find.text('何をしたいですか？'), findsOneWidget);
-    expect(find.text('サインして返したい'), findsOneWidget);
-    expect(find.text('書類を読みたい'), findsOneWidget);
-    expect(find.text('紙をスキャンして送りたい'), findsOneWidget);
-    expect(find.textContaining('契約書・申込書に署名して'), findsOneWidget);
+    expect(find.text('続きを読む'), findsOneWidget);
+    // 3つの用事は、下に固定したボタンでいつも届く
+    expect(find.text('開く'), findsOneWidget);
+    expect(find.text('スキャン'), findsOneWidget);
+    expect(find.text('サイン'), findsOneWidget);
   });
 
   testWidgets('本棚：入り口「サインして返したい」は書類を選ぶと署名直行に届く（v1.4.0）',
@@ -572,7 +587,7 @@ void main() {
       ),
     ));
     await tester.pump();
-    await tester.tap(find.text('サインして返したい'));
+    await tester.tap(find.text('サイン'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     // 書類の選択肢（ファイルから／本棚の文書）が出る
@@ -611,11 +626,10 @@ void main() {
     ));
     await tester.pump();
     // MOCK_v1 §2 の試しパネルはそのまま
-    expect(find.text('まだ何もありません'), findsOneWidget);
     expect(find.text('開いてみる'), findsOneWidget);
     // あわせて使用ケースの入り口が最初に見える
-    expect(find.text('サインして返したい'), findsOneWidget);
-    expect(find.text('書類を読みたい'), findsOneWidget);
-    expect(find.text('紙をスキャンして送りたい'), findsOneWidget);
+    expect(find.text('サイン'), findsOneWidget);
+    expect(find.text('開く'), findsOneWidget);
+    expect(find.text('スキャン'), findsOneWidget);
   });
 }
