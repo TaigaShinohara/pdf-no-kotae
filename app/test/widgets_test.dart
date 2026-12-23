@@ -1,9 +1,11 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdf_no_kotae/about.dart';
 import 'package:pdf_no_kotae/core.dart';
+import 'package:pdf_no_kotae/desk_parts.dart';
 import 'package:pdf_no_kotae/page_ops.dart';
 import 'package:pdf_no_kotae/pdf_ops.dart';
 import 'package:pdf_no_kotae/reader.dart';
@@ -631,5 +633,74 @@ void main() {
     expect(find.text('サイン'), findsOneWidget);
     expect(find.text('開く'), findsOneWidget);
     expect(find.text('スキャン'), findsOneWidget);
+  });
+
+  testWidgets('横長のページは、紙も横長になる', (tester) async {
+    Future<Size> sizeOf(double w, double h) async {
+      final png = await tester.runAsync(() async {
+        final recorder = ui.PictureRecorder();
+        Canvas(recorder).drawRect(
+            Rect.fromLTWH(0, 0, w, h), Paint()..color = Colors.white);
+        final image =
+            await recorder.endRecording().toImage(w.toInt(), h.toInt());
+        return (await image.toByteData(format: ui.ImageByteFormat.png))!
+            .buffer
+            .asUint8List();
+      });
+      await tester.pumpWidget(MaterialApp(
+        home: Center(
+          child: SizedBox(
+              width: 100, height: 140, child: PaperSheet(image: png)),
+        ),
+      ));
+      return tester.getSize(find.byType(Image));
+    }
+
+    expect(await sizeOf(200, 100), const Size(100, 50));
+    expect(await sizeOf(100, 200), const Size(100, 140));
+  });
+
+  testWidgets('本棚：端末の「戻る」は、探すのと選ぶのを先にやめる', (tester) async {
+    final tmp = await tester.runAsync(() => Directory.systemTemp.createTemp());
+    final store = LibraryStore.withBase(tmp!);
+    for (final id in ['a', 'b']) {
+      store.docs.add(PdfDoc(
+          id: id, title: '文書$id', fileName: '$id.pdf', lastOpenedAt: 1));
+    }
+    await tester.pumpWidget(MaterialApp(
+      home: ShelfScreen(
+        store: store,
+        jobs: JobManager(),
+        onOpenDoc: (_) {},
+        onImportImages: (_) async {},
+      ),
+    ));
+    await tester.pump();
+    bool exits() =>
+        tester.widget<PopScope>(find.byWidgetPredicate((w) => w is PopScope))
+            .canPop;
+    Future<void> back() async {
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+    }
+
+    expect(exits(), isTrue);
+    await tester.tap(find.byTooltip('探す'));
+    await tester.pump();
+    expect(exits(), isFalse);
+    await back();
+    expect(find.byType(TextField), findsNothing);
+    expect(exits(), isTrue);
+
+    await tester.ensureVisible(find.text('文書b'));
+    await tester.pump();
+    await tester.longPress(find.text('文書b').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('複数選ぶ（結合）'));
+    await tester.pumpAndSettle();
+    expect(find.text('1件 選択中'), findsOneWidget);
+    await back();
+    expect(find.text('1件 選択中'), findsNothing);
+    expect(exits(), isTrue);
   });
 }

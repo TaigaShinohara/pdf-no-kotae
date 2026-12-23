@@ -789,6 +789,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       context: _ui,
       isScrollControlled: true,
       useSafeArea: true,
+      // 「暗くする」を押した瞬間に、シートの色も変える
+      backgroundColor: Colors.transparent,
       builder: (c) => StatefulBuilder(builder: (c, setSheetState) {
         // 見え方の切り替えはシートを閉じず、後ろの紙で結果を見せる
         void apply(VoidCallback change) {
@@ -797,43 +799,52 @@ class _ReaderScreenState extends State<ReaderScreen> {
           store.save();
         }
 
-        return ReadingSheet(
-          viewMode: doc.effectiveViewMode,
-          spread: doc.spreadMode,
-          dark: doc.darkMode,
-          keepAwake: _keepAwake,
-          textMode: _textMode,
-          bookmarked: doc.bookmarks.contains(_page),
-          speaking: _speaking,
-          onViewMode: (v) => apply(() {
-            doc.effectiveViewMode = v;
-            _resetPageController();
-          }),
-          onSpread: (v) => apply(() {
-            doc.spreadMode = v;
-            _resetPageController();
-          }),
-          onDark: (v) => apply(() => doc.darkMode = v),
-          onKeepAwake: (v) async {
-            apply(() => _keepAwake = v);
-            v ? await WakelockPlus.enable() : await WakelockPlus.disable();
-          },
-          onTextMode: () {
-            Navigator.pop(c);
-            setState(() => _textMode = !_textMode);
-          },
-          onBookmark: () {
-            Navigator.pop(c);
-            _toggleBookmark();
-          },
-          onOutline: () {
-            Navigator.pop(c);
-            _showOutline();
-          },
-          onReadAloud: () {
-            Navigator.pop(c);
-            _toggleReadAloud();
-          },
+        final theme = doc.darkMode ? darkTheme : lightTheme;
+        return Theme(
+          data: theme,
+          child: Material(
+            color: theme.bottomSheetTheme.backgroundColor,
+            shape: theme.bottomSheetTheme.shape,
+            clipBehavior: Clip.antiAlias,
+            child: ReadingSheet(
+              viewMode: doc.effectiveViewMode,
+              spread: doc.spreadMode,
+              dark: doc.darkMode,
+              keepAwake: _keepAwake,
+              textMode: _textMode,
+              bookmarked: doc.bookmarks.contains(_page),
+              speaking: _speaking,
+              onViewMode: (v) => apply(() {
+                doc.effectiveViewMode = v;
+                _resetPageController();
+              }),
+              onSpread: (v) => apply(() {
+                doc.spreadMode = v;
+                _resetPageController();
+              }),
+              onDark: (v) => apply(() => doc.darkMode = v),
+              onKeepAwake: (v) async {
+                apply(() => _keepAwake = v);
+                v ? await WakelockPlus.enable() : await WakelockPlus.disable();
+              },
+              onTextMode: () {
+                Navigator.pop(c);
+                setState(() => _textMode = !_textMode);
+              },
+              onBookmark: () {
+                Navigator.pop(c);
+                _toggleBookmark();
+              },
+              onOutline: () {
+                Navigator.pop(c);
+                _showOutline();
+              },
+              onReadAloud: () {
+                Navigator.pop(c);
+                _toggleReadAloud();
+              },
+            ),
+          ),
         );
       }),
     );
@@ -1641,6 +1652,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final signature = _signature;
     if (signature == null || signature.page != page) return null;
     return _SignatureOverlay(
+      dark: doc.darkMode,
       placement: signature,
       onChanged: (change) {
         final now = _signature;
@@ -2079,6 +2091,14 @@ class _PagePlace extends SingleChildLayoutDelegate {
   bool shouldRelayout(_PagePlace old) => old.top != top;
 }
 
+/// 「暗くする」の間、紙の白と黒を入れ替える
+const _darkPaper = ColorFilter.matrix([
+  -1, 0, 0, 0, 255, //
+  0, -1, 0, 0, 255, //
+  0, 0, -1, 0, 255, //
+  0, 0, 0, 1, 0,
+]);
+
 /// 紙のまわりに見せる机の幅
 const _paperMargin = EdgeInsets.symmetric(horizontal: 10, vertical: 6);
 
@@ -2187,12 +2207,7 @@ class _PageViewState extends State<_PageView> {
         Widget img = Image.memory(bytes, fit: BoxFit.fill);
         if (widget.dark) {
           img = ColorFiltered(
-            colorFilter: const ColorFilter.matrix([
-              -1, 0, 0, 0, 255, //
-              0, -1, 0, 0, 255, //
-              0, 0, -1, 0, 255, //
-              0, 0, 0, 1, 0,
-            ]),
+            colorFilter: _darkPaper,
             child: img,
           );
         }
@@ -2205,6 +2220,7 @@ class _PageViewState extends State<_PageView> {
             img,
             CustomPaint(
               painter: _AnnPainter(widget.annotations, _liveStroke,
+                  dark: widget.dark,
                   draftRect: _dragStart != null && _dragNow != null
                       ? Rect.fromPoints(_dragStart!, _dragNow!)
                       : null,
@@ -2297,12 +2313,18 @@ Rect markRect(AnnKind kind, Offset start, Offset end, Size page) {
 
 class _AnnPainter extends CustomPainter {
   _AnnPainter(this.annotations, this.liveStroke,
-      {this.draftRect, this.draftKind});
+      {this.dark = false, this.draftRect, this.draftKind});
 
+  final bool dark; // 紙を黒くしている間。黒い線が沈まないよう明るくする
   final List<Annotation> annotations;
   final List<double> liveStroke;
   final Rect? draftRect;
   final AnnKind? draftKind;
+
+  Color _pen(int value) {
+    final color = Color(value);
+    return dark && color.computeLuminance() < 0.2 ? AppColors.textDark : color;
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -2337,17 +2359,23 @@ class _AnnPainter extends CustomPainter {
         case AnnKind.note:
           final pos =
               Offset(a.rect[0] * size.width, a.rect[1] * size.height);
-          canvas.drawCircle(pos, 10, Paint()..color = const Color(0xFFFF9800));
+          canvas.drawCircle(pos, 12, Paint()..color = const Color(0xFFFFEB3B));
+          // 道具の「メモ」と同じ絵
+          const icon = Icons.sticky_note_2_outlined;
           final tp = TextPainter(
-            text: const TextSpan(
-                text: '✎', style: TextStyle(color: Colors.white, fontSize: 11)),
+            text: TextSpan(
+                text: String.fromCharCode(icon.codePoint),
+                style: TextStyle(
+                    fontFamily: icon.fontFamily,
+                    fontSize: 16,
+                    color: AppColors.ink)),
             textDirection: TextDirection.ltr,
           )..layout();
-          tp.paint(canvas, pos - const Offset(5, 6));
+          tp.paint(canvas, pos - Offset(tp.width / 2, tp.height / 2));
         case AnnKind.stroke:
           final pts = a.points ?? [];
           final paint = Paint()
-            ..color = Color(a.strokeColor)
+            ..color = _pen(a.strokeColor)
             ..strokeWidth = 2
             ..strokeCap = StrokeCap.round;
           for (var i = 0; i + 3 < pts.length; i += 2) {
@@ -2361,7 +2389,7 @@ class _AnnPainter extends CustomPainter {
     }
     if (liveStroke.length >= 4) {
       final paint = Paint()
-        ..color = const Color(0xFF212121)
+        ..color = _pen(0xFF212121)
         ..strokeWidth = 2
         ..strokeCap = StrokeCap.round;
       for (var i = 0; i + 3 < liveStroke.length; i += 2) {
@@ -2422,7 +2450,10 @@ class _SignaturePlacement {
 
 /// 配置中の署名。本体をなぞると動き、右下の角で大きさが変わる
 class _SignatureOverlay extends StatefulWidget {
-  const _SignatureOverlay({required this.placement, required this.onChanged});
+  const _SignatureOverlay(
+      {required this.placement, required this.onChanged, this.dark = false});
+
+  final bool dark; // 貼った後と同じ色で見せる
 
   final _SignaturePlacement placement;
   /// 指の動きは1回の描画の間に何度も届く。描画時の値を元にすると
@@ -2459,6 +2490,8 @@ class _SignatureOverlayState extends State<_SignatureOverlay> {
   Widget build(BuildContext context) {
     final placement = widget.placement;
     final onChanged = widget.onChanged;
+    final signature = Image.memory(widget.placement.png,
+        fit: BoxFit.fill, gaplessPlayback: true);
     WidgetsBinding.instance
         .addPostFrameCallback((_) => _keepFromBackGesture());
     return LayoutBuilder(builder: (context, box) {
@@ -2489,40 +2522,53 @@ class _SignatureOverlayState extends State<_SignatureOverlay> {
               key: _bodyKey,
               decoration: BoxDecoration(
                   border: Border.all(color: AppColors.seal, width: 1.5)),
-              child: Image.memory(placement.png,
-                  fit: BoxFit.fill, gaplessPlayback: true),
+              child: widget.dark
+                  ? ColorFiltered(colorFilter: _darkPaper, child: signature)
+                  : signature,
             ),
           ),
         ),
         for (final c in corners)
-          Positioned(
-            // 角のつまみがページの外に出ると触れなくなるため、内側へ寄せる
-            left: (c.withinRect(rect).dx - _handle / 2)
-                .clamp(0.0, size.width - _handle),
-            top: (c.withinRect(rect).dy - _handle / 2)
-                .clamp(0.0, size.height - _handle),
-            width: _handle,
-            height: _handle,
-            child: GestureDetector(
-              key: c == Alignment.bottomRight
-                  ? const ValueKey('signature_handle')
-                  : ValueKey('signature_handle_$c'),
-              behavior: HitTestBehavior.opaque,
-              onPanUpdate: (d) => onChanged((now) => now.scaled(
-                  now.rectIn(size).width +
-                      2 * c.x * d.delta.dx / size.width)),
-              child: Center(
-                child: Container(
-                  width: 18,
-                  height: 18,
-                  decoration: const BoxDecoration(
-                      color: AppColors.seal, shape: BoxShape.circle),
-                ),
-              ),
-            ),
-          ),
+          _buildHandle(c, c.withinRect(rect), size, onChanged),
       ]);
     });
+  }
+
+  /// 触る範囲はページの外に出ると触れなくなるため内側へ寄せる。
+  /// 丸は、枠からずれて見えないよう角に描く
+  Widget _buildHandle(
+      Alignment c,
+      Offset corner,
+      Size size,
+      void Function(_SignaturePlacement Function(_SignaturePlacement now))
+          onChanged) {
+    final box = Rect.fromLTWH(
+        (corner.dx - _handle / 2).clamp(0.0, size.width - _handle),
+        (corner.dy - _handle / 2).clamp(0.0, size.height - _handle),
+        _handle,
+        _handle);
+    return Positioned.fromRect(
+      rect: box,
+      child: GestureDetector(
+        key: c == Alignment.bottomRight
+            ? const ValueKey('signature_handle')
+            : ValueKey('signature_handle_$c'),
+        behavior: HitTestBehavior.opaque,
+        onPanUpdate: (d) => onChanged((now) => now.scaled(
+            now.rectIn(size).width + 2 * c.x * d.delta.dx / size.width)),
+        child: Transform.translate(
+          offset: corner - box.center,
+          child: Center(
+            child: Container(
+              width: 18,
+              height: 18,
+              decoration: const BoxDecoration(
+                  color: AppColors.seal, shape: BoxShape.circle),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

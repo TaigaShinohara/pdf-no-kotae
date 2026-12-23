@@ -24,7 +24,7 @@ class PaperSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bytes = image;
-    return Container(
+    final sheet = Container(
       decoration: BoxDecoration(
         color: AppColors.paper,
         boxShadow: small ? smallPaperShadow : paperShadow,
@@ -45,7 +45,21 @@ class PaperSheet extends StatelessWidget {
                   child: Icon(icon,
                       size: small ? 32 : 56, color: AppColors.sub)),
     );
+    // 横長のページは、紙も横長にする（縦の紙に入れると左右が切れたり、
+    // 実際には無い余白が付いたりする）
+    final ratio = bytes == null ? null : pngAspect(bytes);
+    if (ratio == null || ratio <= 1) return sheet;
+    return Center(child: AspectRatio(aspectRatio: ratio, child: sheet));
   }
+}
+
+/// PNGの縦横比（幅÷高さ）。PNGでなければ null
+double? pngAspect(List<int> bytes) {
+  if (bytes.length < 24 || bytes[0] != 0x89 || bytes[1] != 0x50) return null;
+  int at(int i) =>
+      bytes[i] << 24 | bytes[i + 1] << 16 | bytes[i + 2] << 8 | bytes[i + 3];
+  final height = at(20);
+  return height == 0 ? null : at(16) / height;
 }
 
 /// 選んだ順の番号。選べる状態の紙の右上に置く

@@ -954,6 +954,10 @@ class _ShelfScreenState extends State<ShelfScreen> {
     );
   }
 
+  /// 大きな紙の高さ。横向きの電話では、続きのボタンまで1画面に入れる
+  double _paperHeight(double screen) =>
+      screen < 480 ? 84 : (screen * 0.38).clamp(120.0, 324.0);
+
   Widget _small(String text) => Text(text,
       style: const TextStyle(fontSize: 12, color: AppColors.sub));
 
@@ -965,71 +969,89 @@ class _ShelfScreenState extends State<ShelfScreen> {
         final cont = store.continueDoc;
         final docs = _visibleDocs;
         final firstRun = _isFirstRun(cont);
-        return Scaffold(
-          backgroundColor: AppColors.desk,
-          appBar: AppBar(
-            title: _searching
-                ? TextField(
-                    autofocus: true,
-                    decoration: const InputDecoration(
-                        hintText: '題名で探す', border: InputBorder.none),
-                    onChanged: (v) => setState(() => _query = v),
+        final inFolder = _tab == 2 && _folder.isNotEmpty;
+        // 端末の「戻る」は、開いているものを1つ閉じる。本棚だけの時に終わる
+        return PopScope(
+          canPop: !_searching && !_selectMode && !inFolder,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            setState(() {
+              if (_selectMode) {
+                _selected.clear();
+              } else if (_searching) {
+                _searching = false;
+                _query = '';
+              } else {
+                _folder = '';
+              }
+            });
+          },
+          child: Scaffold(
+            backgroundColor: AppColors.desk,
+            appBar: AppBar(
+              title: _searching
+                  ? TextField(
+                      autofocus: true,
+                      decoration: const InputDecoration(
+                          hintText: '題名で探す', border: InputBorder.none),
+                      onChanged: (v) => setState(() => _query = v),
+                    )
+                  : Text(_selectMode ? '${_selected.length}件 選択中' : 'PDFのこたえ'),
+              actions: [
+                if (_selectMode)
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    tooltip: '選択をやめる',
+                    onPressed: () => setState(() => _selected.clear()),
                   )
-                : Text(_selectMode ? '${_selected.length}件 選択中' : 'PDFのこたえ'),
-            actions: [
-              if (_selectMode)
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  tooltip: '選択をやめる',
-                  onPressed: () => setState(() => _selected.clear()),
-                )
-              else ...[
-                IconButton(
-                  icon: Icon(_searching ? Icons.close : Icons.search),
-                  tooltip: _searching ? '探すのをやめる' : '探す',
-                  onPressed: () => setState(() {
-                    _searching = !_searching;
-                    if (!_searching) _query = '';
-                  }),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.more_vert),
-                  tooltip: 'その他',
-                  onPressed: _openMenu,
-                ),
+                else ...[
+                  IconButton(
+                    icon: Icon(_searching ? Icons.close : Icons.search),
+                    tooltip: _searching ? '探すのをやめる' : '探す',
+                    onPressed: () => setState(() {
+                      _searching = !_searching;
+                      if (!_searching) _query = '';
+                    }),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.more_vert),
+                    tooltip: 'その他',
+                    onPressed: _openMenu,
+                  ),
+                ],
+                const SizedBox(width: 4),
               ],
-              const SizedBox(width: 4),
-            ],
-          ),
-          bottomNavigationBar: _bottomBar(),
-          // 小さい画面や横向きでも一覧に届くよう、全体を1つのスクロールにする
-          body: CustomScrollView(slivers: [
-            if (cont != null && !_searching && !_selectMode)
-              SliverToBoxAdapter(child: _continuePaper(cont, firstRun)),
-            if (!firstRun && store.docs.isNotEmpty)
-              SliverToBoxAdapter(
-                child: DeskTabs(
-                  labels: const ['最近', 'お気に入り', 'フォルダ'],
-                  index: _tab,
-                  onChanged: (i) => setState(() => _tab = i),
+            ),
+            bottomNavigationBar: _bottomBar(),
+            // 小さい画面や横向きでも一覧に届くよう、全体を1つのスクロールにする
+            body: CustomScrollView(slivers: [
+              if (cont != null && !_searching && !_selectMode)
+                SliverToBoxAdapter(child: _continuePaper(cont, firstRun)),
+              if (!firstRun && store.docs.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: DeskTabs(
+                    labels: const ['最近', 'お気に入り', 'フォルダ'],
+                    index: _tab,
+                    onChanged: (i) => setState(() => _tab = i),
+                  ),
                 ),
-              ),
-            if (_tab == 2 && _folder.isNotEmpty)
-              SliverToBoxAdapter(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Tooltip(
-                    message: 'フォルダの一覧に戻る',
-                    child: TextButton.icon(
-                      onPressed: () => setState(() => _folder = ''),
-                      icon: const Icon(Icons.arrow_back, size: 20),
-                      label: Text(_folder),
+              if (_tab == 2 && _folder.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Tooltip(
+                      message: 'フォルダの一覧に戻る',
+                      child: TextButton.icon(
+                        onPressed: () => setState(() => _folder = ''),
+                        icon: const Icon(Icons.arrow_back, size: 20),
+                        label: Text(_folder),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            if (!firstRun) _buildListArea(docs),
-          ]),
+              if (!firstRun) _buildListArea(docs),
+            ]),
+          ),
         );
       },
     );
@@ -1197,8 +1219,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
 
   /// 主役：読みかけのページそのものを、机に置いた紙として見せる
   Widget _continuePaper(PdfDoc doc, bool firstRun) {
-    final height =
-        (MediaQuery.sizeOf(context).height * 0.38).clamp(120.0, 324.0);
+    final height = _paperHeight(MediaQuery.sizeOf(context).height);
     final title = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
