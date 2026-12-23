@@ -243,7 +243,7 @@ void main() {
     expect(doc.annotations, isEmpty);
   });
 
-  testWidgets('ページ操作：削除の確認に「取り消せません」と注釈消失が出る（UX-01）',
+  testWidgets('ページ操作：削除の確認に「取り消せません」と、消える印の件数が出る（UX-01）',
       (tester) async {
     final tmp = await tester.runAsync(() => Directory.systemTemp.createTemp());
     final store = LibraryStore.withBase(tmp!);
@@ -271,7 +271,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('ページを消しますか？'), findsOneWidget);
     expect(find.textContaining('取り消せません'), findsOneWidget);
-    expect(find.textContaining('注釈（2件）はすべて消えます'), findsOneWidget);
+    // 消えるのは、選んだページに付けた印だけ
+    expect(find.textContaining('印（1件）も消えます'), findsOneWidget);
     // やめる → 注釈は残る
     await tester.tap(find.text('やめる'));
     await tester.pump();

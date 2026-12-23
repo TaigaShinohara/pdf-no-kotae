@@ -160,7 +160,7 @@ void mockPlatformPlugins() {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('R-07 署名直行：署名シート自動表示→署名を貼る→送るシートまで通し',
+  testWidgets('R-07 署名直行：署名シート自動表示→置く→確定→送るシートまで通し',
       (tester) async {
     mockPlatformPlugins();
     tester.view.physicalSize = const Size(900, 1600);
@@ -208,21 +208,19 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('この署名を使う'));
     await flushUntil(
-        tester, find.text('署名の置き場所を、ページの上でタップしてください'));
+        tester, find.text('署名を置く場所をタップしてください'));
     await tester.pump(const Duration(milliseconds: 500));
 
     // シートが閉じて、配置の案内が出る
     expect(find.text('フォームと署名'), findsNothing);
-    expect(find.text('署名の置き場所を、ページの上でタップしてください'),
+    expect(find.text('署名を置く場所をタップしてください'),
         findsOneWidget);
 
-    // ページをタップして署名を貼る
+    // ページをタップして置き、確定で貼る
     await tester.tap(find.byType(Image).first, warnIfMissed: false);
-    // 成功の案内は、先に出ている配置案内スナックバー（4秒）の後ろに並ぶ。
-    // 実IO（貼り付け→再オープン）を進めつつ疑似時計も進めて、
-    // 案内が閉じた後に成功側が見えることを確認する。
-    await flushUntilWithClock(
-        tester, find.text('署名を貼りました。次は相手に送りましょう'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('確定'));
+    await flushUntil(tester, find.text('署名を貼りました。次は相手に送りましょう'));
     // スナックバーのスライドインが終わるまで待つ（途中位置ではタップできない）
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pump();

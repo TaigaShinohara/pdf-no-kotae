@@ -16,7 +16,7 @@ class Annotation {
     required this.rect,
     this.text,
     this.points,
-    this.color = 0xFFFFEB3B,
+    this.color = _defaultColor,
   });
 
   final String id;
@@ -27,6 +27,64 @@ class Annotation {
   final String? text; // note の本文
   final List<double>? points; // stroke: [x0,y0,x1,y1,...] (0..1 relative)
   final int color;
+
+  static const _defaultColor = 0xFFFFEB3B;
+
+  /// 手書きの線の色。色の指定が無い線は墨色
+  int get strokeColor => color == _defaultColor ? 0xFF212121 : color;
+
+  Annotation withPage(int newPage) => Annotation(
+      id: id,
+      page: newPage,
+      kind: kind,
+      rect: rect,
+      text: text,
+      points: points,
+      color: color);
+
+  Annotation withText(String newText) => Annotation(
+      id: id,
+      page: page,
+      kind: kind,
+      rect: rect,
+      text: newText,
+      points: points,
+      color: color);
+
+  /// ページを右へ90°回した時に、同じ場所へ付いてくる注釈。
+  /// 下線・取り消し線は横線しか持てないため、縦になる時は線として持つ。
+  Annotation rotatedRight() {
+    if (kind == AnnKind.underline || kind == AnnKind.strikethrough) {
+      final y = rect[1] + (kind == AnnKind.underline ? rect[3] : rect[3] / 2);
+      return Annotation(
+        id: id,
+        page: page,
+        kind: AnnKind.stroke,
+        rect: const [0, 0, 0, 0],
+        points: [1 - y, rect[0], 1 - y, rect[0] + rect[2]],
+        color: 0xFFF44336,
+      );
+    }
+    final pts = points;
+    return Annotation(
+      id: id,
+      page: page,
+      kind: kind,
+      rect: kind == AnnKind.stroke
+          ? rect
+          : [1 - rect[1] - rect[3], rect[0], rect[3], rect[2]],
+      text: text,
+      points: pts == null
+          ? null
+          : [
+              for (var i = 0; i + 1 < pts.length; i += 2) ...[
+                1 - pts[i + 1],
+                pts[i]
+              ]
+            ],
+      color: color,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -47,7 +105,7 @@ class Annotation {
         points: (j['points'] as List?)
             ?.map((e) => (e as num).toDouble())
             .toList(),
-        color: (j['color'] as num?)?.toInt() ?? 0xFFFFEB3B,
+        color: (j['color'] as num?)?.toInt() ?? _defaultColor,
       );
 
   /// 防御的パース（v1.5.0）。壊れた注釈1件で文書ごと読めなくならないよう、
@@ -83,11 +141,94 @@ class Annotation {
         points: pointsRaw is List
             ? pointsRaw.map((e) => e is num ? e.toDouble() : 0.0).toList()
             : null,
-        color: (j['color'] as num?)?.toInt() ?? 0xFFFFEB3B,
+        color: (j['color'] as num?)?.toInt() ?? _defaultColor,
       );
     } catch (_) {
       return null;
     }
+  }
+}
+
+/// PDFから取り出した文字が、化けているか。
+/// 日本語の文字番号だけを持つPDF（macOSの印刷など）では、取り出し部品が
+/// 番号をそのまま文字にしてしまい、ギリシャ文字やラオス文字が1文字ごとに
+/// 入れ替わる。普通の文章では、別の文字体系がすき間なく続くことはまずない。
+bool looksGarbled(String text) {
+  // 日本語・中国語・韓国語・欧文・記号は、混ざっていて当たり前なので数えない
+  bool common(int r) =>
+      r < 0x250 ||
+      (r >= 0x1E00 && r < 0x1F00) ||
+      (r >= 0x2000 && r < 0xA000) ||
+      r >= 0xAC00;
+  var pairs = 0;
+  var switches = 0;
+  int? previous;
+  for (final r in text.runes) {
+    if (common(r)) {
+      previous = null;
+      continue;
+    }
+    final script = r >> 7; // 文字体系は、おおむね128文字ごとに割り当てられている
+    if (previous != null) {
+      pairs++;
+      if (previous != script) switches++;
+    }
+    previous = script;
+  }
+  return pairs >= 5 && switches > pairs * 0.5;
+}
+
+/// 題名を、どの端末でも使えるファイル名にする（拡張子は付けない）。
+/// 「スキャン 12/23」のような題名をそのまま使うと、`/` がフォルダの区切りに
+/// なって保存に失敗する。
+String safeFileName(String title) {
+  final cleaned = title
+      .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F\x7F]'), '-')
+      .trim()
+      .replaceAll(RegExp(r'^\.+|[. ]+$'), '');
+  // ファイル名の上限は255バイト。日本語は1文字3バイトなので短めに切る
+  final out = StringBuffer();
+  var size = 0;
+  for (final r in cleaned.runes) {
+    final ch = String.fromCharCode(r);
+    size += utf8.encode(ch).length;
+    if (size > 150) break;
+    out.write(ch);
+  }
+  return out.isEmpty ? '文書' : out.toString();
+}
+
+/// 取り込みが済んだ一時コピーを消す。
+/// アプリの一時フォルダの中だけを対象にし、利用者の元ファイルには触れない。
+Future<void> deleteTempCopy(File file) async {
+  try {
+    final tmp = await getTemporaryDirectory();
+    if (!p.isWithin(tmp.path, file.path)) return;
+    if (await file.exists()) await file.delete();
+    final parent = file.parent;
+    if (p.isWithin(tmp.path, parent.path) && await parent.list().isEmpty) {
+      await parent.delete();
+    }
+  } catch (_) {
+    // 消せなくても取り込みは成功している。次の起動時の掃除に任せる
+  }
+}
+
+/// 受け取り・共有・文字化で残った一時ファイルを片付ける（起動時）。
+/// 使っている最中のものを消さないよう、1時間より古いものに限る。
+Future<void> sweepTempFiles() async {
+  const names = ['unlocked_', 'shared_', 'device_import_', 'ocr_', 'file_picker', 'share_plus'];
+  try {
+    final tmp = await getTemporaryDirectory();
+    final limit = DateTime.now().subtract(const Duration(hours: 1));
+    await for (final e in tmp.list()) {
+      final name = p.basename(e.path);
+      if (!names.any(name.startsWith)) continue;
+      if ((await e.stat()).modified.isAfter(limit)) continue;
+      await e.delete(recursive: true);
+    }
+  } catch (_) {
+    // 片付けの失敗で起動を止めない
   }
 }
 
@@ -254,6 +395,17 @@ class PdfDoc {
     }
   }
 
+  /// ページ構成が変わった時に、ページ番号を持つ情報を付け替える。
+  /// [toNew] は元の番号→新しい番号（消えたページは null）。
+  void remapPages(int? Function(int old) toNew) {
+    annotations = [
+      for (final a in annotations)
+        if (toNew(a.page) case final page?) a.withPage(page)
+    ];
+    bookmarks = {for (final b in bookmarks) ?toNew(b)}.toList()..sort();
+    lastPage = toNew(lastPage) ?? lastPage;
+  }
+
   PdfDoc copy() => PdfDoc.fromJson(toJson());
 }
 
@@ -303,6 +455,55 @@ class LibraryStore extends ChangeNotifier {
       ..addAll(parsed ?? const []);
     loaded = true;
     notifyListeners();
+    // 一覧を読めた時だけ片付ける（読めないまま消すと、復旧の余地を失う）
+    if (parsed != null) await _sweepExports();
+  }
+
+  /// どの文書からもたどれない成果物を消す
+  Future<void> _sweepExports() async {
+    final ids = {for (final d in docs) d.id};
+    final linked = {for (final d in docs) ...d.lastJobOutputs};
+    try {
+      await for (final e in exportsDir.list()) {
+        final keep = e is Directory
+            ? ids.contains(p.basename(e.path))
+            : linked.contains(e.path);
+        if (!keep) await e.delete(recursive: true);
+      }
+    } catch (_) {
+      // 片付けの失敗で本棚を止めない
+    }
+  }
+
+  /// 文書ごとの成果物の置き場。文書を消す時にまとめて消せる
+  Future<File> exportFile(PdfDoc doc, String name) async {
+    final dir = Directory(p.join(exportsDir.path, doc.id));
+    await dir.create(recursive: true);
+    return File(p.join(dir.path, name));
+  }
+
+  // 消した文書のID。裏で動いていた処理が、消した後に書き戻すのを防ぐ
+  final Set<String> _removedIds = {};
+  bool isRemoved(PdfDoc doc) => _removedIds.contains(doc.id);
+
+  final Map<String, Future<void>> _fileChains = {};
+
+  /// 文書ファイルを書き換える。同じ文書の書き換えは順番に行い、
+  /// 後の処理は必ず前の結果を読む。[edit] が null を返すと書き換えない。
+  Future<List<int>?> rewriteFile(PdfDoc doc,
+      Future<List<int>?> Function(List<int> bytes) edit) {
+    final previous = _fileChains[doc.id] ?? Future<void>.value();
+    final run = previous.then((_) async {
+      if (isRemoved(doc)) throw StateError('消された文書です');
+      final file = File(filePathOf(doc));
+      final out = await edit(await file.readAsBytes());
+      if (out == null) return null;
+      if (isRemoved(doc)) throw StateError('消された文書です');
+      await writeFileAtomically(file, out);
+      return out;
+    });
+    _fileChains[doc.id] = run.then((_) {}, onError: (_) {});
+    return run;
   }
 
   Future<List<PdfDoc>?> _readIndex(File file) async {
@@ -391,13 +592,15 @@ class LibraryStore extends ChangeNotifier {
 
   /// Office 文書（docx/pptx/xlsx）を本棚へ取り込む（v1.7.0）。
   /// 元の形式のまま files/ に置き、簡易ビューアで開く。
-  Future<PdfDoc> importOfficeFile(File src, {required String kind}) async {
+  Future<PdfDoc> importOfficeFile(File src,
+      {required String kind, String? title}) async {
     final id = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
     final fileName = '$id.$kind';
     await src.copy(p.join(filesDir.path, fileName));
     final doc = PdfDoc(
       id: id,
-      title: p.basenameWithoutExtension(src.path).replaceAll('_', ' '),
+      title: title ??
+          p.basenameWithoutExtension(src.path).replaceAll('_', ' '),
       fileName: fileName,
       kind: kind,
       lastOpenedAt: DateTime.now().millisecondsSinceEpoch,
@@ -410,7 +613,7 @@ class LibraryStore extends ChangeNotifier {
   Future<PdfDoc> registerBytes(List<int> bytes, String title) async {
     final id = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
     final fileName = '$id.pdf';
-    await File(p.join(filesDir.path, fileName)).writeAsBytes(bytes);
+    await writeFileAtomically(File(p.join(filesDir.path, fileName)), bytes);
     final doc = PdfDoc(
       id: id,
       title: title,
@@ -423,12 +626,37 @@ class LibraryStore extends ChangeNotifier {
   }
 
   Future<void> remove(PdfDoc doc) async {
+    _removedIds.add(doc.id);
     docs.removeWhere((d) => d.id == doc.id);
+    await _fileChains.remove(doc.id);
     final f = File(filePathOf(doc));
     if (await f.exists()) await f.delete();
     final t = File(p.join(textsDir.path, '${doc.id}.json'));
     if (await t.exists()) await t.delete();
+    await purgeExports(doc);
+    // 直前に共有した写しが、共有機能の一時置き場に残っている
+    try {
+      final shared = Directory(
+          p.join((await getTemporaryDirectory()).path, 'share_plus'));
+      if (await shared.exists()) await shared.delete(recursive: true);
+    } catch (_) {}
     await save();
+    // 控えにも、消した文書の題名とメモが残っている
+    try {
+      await _indexFile.copy(_indexBackupFile.path);
+    } catch (_) {}
+  }
+
+  /// 文書の成果物をすべて消す
+  Future<void> purgeExports(PdfDoc doc) async {
+    try {
+      final dir = Directory(p.join(exportsDir.path, doc.id));
+      if (await dir.exists()) await dir.delete(recursive: true);
+      for (final path in doc.lastJobOutputs) {
+        final f = File(path);
+        if (await f.exists()) await f.delete();
+      }
+    } catch (_) {}
   }
 
   // ---- 保存した署名（F41：作った署名を残して再利用する） ----
@@ -463,13 +691,16 @@ class LibraryStore extends ChangeNotifier {
     if (!await f.exists()) return {};
     try {
       final raw = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-      return raw.map((k, v) => MapEntry(int.parse(k), v as String));
+      // 以前の版が、化けた文字をそのまま残していることがある
+      return raw.map((k, v) => MapEntry(
+          int.parse(k), looksGarbled(v as String) ? '' : v));
     } catch (_) {
       return {};
     }
   }
 
   Future<void> saveTexts(String docId, Map<int, String> texts) async {
+    if (_removedIds.contains(docId)) return;
     await writeFileAtomically(
         _textFile(docId),
         utf8.encode(

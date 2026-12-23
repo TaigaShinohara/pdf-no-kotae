@@ -12,6 +12,8 @@
 set -u
 APK="${1:?使い方: verify_release_apk.sh <apkファイル>}"
 [ -f "$APK" ] || { echo "NG: APKが見つかりません: $APK"; exit 1; }
+# 途中で作業フォルダを移るため、相対パスは先に絶対パスへ直す
+APK="$(cd "$(dirname "$APK")" && pwd)/$(basename "$APK")"
 
 SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/workspace/tools/android-sdk}}"
 BT="$(ls -d "$SDK"/build-tools/*/ 2>/dev/null | sort -V | tail -1)"
@@ -42,15 +44,23 @@ check $r "送信バックエンドの登録（backend: メタデータ）が無�
 TMPD="$(mktemp -d)"
 trap 'rm -rf "$TMPD"' EXIT
 (cd "$TMPD" && unzip -o -q "$APK" "classes*.dex")
-found=1
-for dex in "$TMPD"/classes*.dex; do
-  if [ -x "$DEXDUMP" ]; then
-    "$DEXDUMP" "$dex" 2>/dev/null | grep -q "Class descriptor  : 'Lcom/google/android/datatransport/cct/CCTDestination;'" && found=0
-  else
-    strings "$dex" | grep -q "^Lcom/google/android/datatransport/cct/CCTDestination;$" && found=0
-  fi
-done
-check $found "CCTDestination クラスが dex に定義されている（ML Kit ロガーの前提）"
+defined() { # $1=クラス（スラッシュ区切り） 戻り値 0=dex に定義がある
+  for dex in "$TMPD"/classes*.dex; do
+    if [ -x "$DEXDUMP" ]; then
+      [ "$("$DEXDUMP" "$dex" 2>/dev/null | grep -c "Class descriptor  : 'L$1;'")" -gt 0 ] && return 0
+    else
+      [ "$(strings "$dex" | grep -c "^L$1;$")" -gt 0 ] && return 0
+    fi
+  done
+  return 1
+}
+defined 'com/google/android/datatransport/cct/CCTDestination'
+check $? "CCTDestination クラスが dex に定義されている（ML Kit ロガーの前提）"
+
+# 4) 日本語の文字化（OCR）の部品が入っていること
+#    （v1.7.0 まで入っておらず、文字化を始めるとアプリごと落ちた）
+defined 'com/google/mlkit/vision/text/japanese/JapaneseTextRecognizerOptions$Builder'
+check $? "日本語OCRのクラスが dex に定義されている"
 
 if [ $fail -eq 0 ]; then
   echo "合格: $APK"

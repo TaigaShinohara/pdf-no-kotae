@@ -2,7 +2,9 @@ package jp.dobulab.pdf_no_kotae
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,7 +16,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 class MainActivity : FlutterActivity() {
-    private var initialSharedPath: String? = null
+    private var initialIntent: Intent? = null
     private var intentChannel: MethodChannel? = null
     private var pickFolderResult: MethodChannel.Result? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -27,22 +29,24 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        initialSharedPath = extractPdfPath(intent)
+        // 画面の作り直しや「最近のアプリ」からの復帰では、前と同じ共有が
+        // もう一度届く。取り込み済みなので受け取らない
+        val fromHistory =
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromHistory) initialIntent = intent
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // R-06（v1.6.0）：アプリ実行中に共有された PDF も取り込めるように、
-        // 起動時用の置き場に残すだけでなく、Dart 側へ即座に知らせる。
-        // チャンネル未接続（エンジン準備前）の時だけ従来どおり置き場に残し、
-        // 起動時の getInitialSharedFile で回収される。
-        val path = extractPdfPath(intent) ?: return
-        val channel = intentChannel
-        if (channel != null) {
-            initialSharedPath = null
-            channel.invokeMethod("onSharedFile", path)
-        } else {
-            initialSharedPath = path
+        // R-06（v1.6.0）：アプリ実行中に共有された PDF も取り込む。
+        // Dart 側の準備前に届いた分は、チャンネルが溜めておいてくれる
+        val uri = sharedUri(intent) ?: return
+        copyShared(uri, intent.type) { path ->
+            if (path != null) {
+                intentChannel?.invokeMethod("onSharedFile", path)
+            } else {
+                intentChannel?.invokeMethod("onSharedFailed", null)
+            }
         }
     }
 
@@ -52,12 +56,36 @@ class MainActivity : FlutterActivity() {
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pdf_no_kotae/intent")
         intentChannel?.setMethodCallHandler { call, result ->
                 if (call.method == "getInitialSharedFile") {
-                    val p = initialSharedPath
-                    initialSharedPath = null
-                    result.success(p)
+                    val first = initialIntent
+                    initialIntent = null
+                    val uri = first?.let { sharedUri(it) }
+                    if (uri == null) {
+                        result.success(null)
+                    } else {
+                        copyShared(uri, first.type) { path ->
+                            result.success(path)
+                            if (path == null) {
+                                intentChannel?.invokeMethod("onSharedFailed", null)
+                            }
+                        }
+                    }
                 } else {
                     result.notImplemented()
                 }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pdf_no_kotae/gestures")
+            .setMethodCallHandler { call, result ->
+                val area = call.arguments as? List<*>
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val edges = area?.mapNotNull { (it as? Number)?.toInt() }
+                    window.decorView.systemGestureExclusionRects =
+                        if (edges?.size == 4) {
+                            listOf(Rect(edges[0], edges[1], edges[2], edges[3]))
+                        } else {
+                            emptyList()
+                        }
+                }
+                result.success(null)
             }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pdf_no_kotae/device_scan")
             .setMethodCallHandler { call, result ->
@@ -220,10 +248,7 @@ class MainActivity : FlutterActivity() {
             val path = try {
                 val uri = Uri.parse(uriString)
                 val dest = File(cacheDir, "device_import_${System.currentTimeMillis()}.pdf")
-                contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(dest).use { out -> input.copyTo(out) }
-                }
-                dest.absolutePath
+                if (copyTo(uri, dest)) dest.absolutePath else null
             } catch (e: Exception) {
                 null
             }
@@ -231,28 +256,71 @@ class MainActivity : FlutterActivity() {
         }.start()
     }
 
-    private fun extractPdfPath(intent: Intent?): String? {
-        if (intent == null) return null
-        val uri: Uri? = when (intent.action) {
-            Intent.ACTION_VIEW -> intent.data
-            Intent.ACTION_SEND -> intent.getParcelableExtra(Intent.EXTRA_STREAM)
-            else -> null
-        }
-        if (uri == null) return null
-        return try {
-            if (uri.scheme == "file") {
-                uri.path
-            } else {
-                // v1.7.0：Office 文書も受け取るため、コピー先の拡張子は
-                // 元ファイル名（無ければ MIME タイプ）から決める
-                val dest = File(
-                    cacheDir,
-                    "shared_${System.currentTimeMillis()}.${sharedExtension(uri, intent.type)}"
-                )
-                contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(dest).use { out -> input.copyTo(out) }
+    private fun sharedUri(intent: Intent): Uri? = when (intent.action) {
+        Intent.ACTION_VIEW -> intent.data
+        Intent.ACTION_SEND -> intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        else -> null
+    }
+
+    /// 中身を写す。読めなかった時は、書きかけを残さず false を返す
+    private fun copyTo(uri: Uri, dest: File): Boolean = try {
+        val input = contentResolver.openInputStream(uri)
+        input?.use { i -> FileOutputStream(dest).use { out -> i.copyTo(out) } }
+        input != null
+    } catch (e: Exception) {
+        dest.delete()
+        false
+    }
+
+    /// 共有されたファイルを、元のファイル名のまま一時置き場へ写す。
+    /// 大きいファイルで画面が固まらないよう、裏で行う。
+    private fun copyShared(uri: Uri, mime: String?, done: (String?) -> Unit) {
+        Thread {
+            val path = try {
+                // 他のアプリから、このアプリ自身のファイルを指させない
+                val own = uri.scheme == "file" &&
+                    File(uri.path ?: "").canonicalPath.startsWith(dataDir.canonicalPath)
+                val dir = File(cacheDir, "shared_${System.currentTimeMillis()}")
+                if (own || !dir.mkdirs()) {
+                    null
+                } else {
+                    val dest = File(dir, sharedFileName(uri, mime))
+                    if (copyTo(uri, dest)) {
+                        dest.absolutePath
+                    } else {
+                        dir.delete()
+                        null
+                    }
                 }
-                dest.absolutePath
+            } catch (e: Exception) {
+                null
+            }
+            mainHandler.post { done(path) }
+        }.start()
+    }
+
+    /// 一時コピーの名前。本棚の題名になるので、元の名前を使う
+    private fun sharedFileName(uri: Uri, mime: String?): String {
+        val name = displayName(uri) ?: "受け取った文書"
+        val ext = sharedExtension(name, mime)
+        val base = if (name.substringAfterLast('.', "").lowercase() == ext) {
+            name.substringBeforeLast('.')
+        } else {
+            name
+        }
+        val safe = base.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "-")
+            .trim().trimStart('.').take(60)
+        return "${safe.ifEmpty { "受け取った文書" }}.$ext"
+    }
+
+    private fun displayName(uri: Uri): String? {
+        if (uri.scheme == "file") return uri.lastPathSegment
+        return try {
+            contentResolver.query(
+                uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
             }
         } catch (e: Exception) {
             null
@@ -261,22 +329,10 @@ class MainActivity : FlutterActivity() {
 
     /// 共有されたファイルの拡張子を決める（表示名 → MIME の順に判定し、
     /// 分からなければ従来どおり pdf とみなす）
-    private fun sharedExtension(uri: Uri, mime: String?): String {
+    private fun sharedExtension(name: String, mime: String?): String {
         val known = setOf("pdf", "docx", "pptx", "xlsx", "doc", "ppt", "xls")
-        try {
-            contentResolver.query(
-                uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                null, null, null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val name = cursor.getString(0) ?: ""
-                    val ext = name.substringAfterLast('.', "").lowercase()
-                    if (ext in known) return ext
-                }
-            }
-        } catch (e: Exception) {
-            // 表示名が取れなくても MIME で判定する
-        }
+        val ext = name.substringAfterLast('.', "").lowercase()
+        if (ext in known) return ext
         return when (mime) {
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
             "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"

@@ -50,20 +50,31 @@ class _DeviceScanScreenState extends State<DeviceScanScreen> {
     if (ok) await _reload();
   }
 
+  String _titleOf(DevicePdf d) => d.name
+      .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')
+      .replaceAll('_', ' ');
+
   bool _alreadyInShelf(DevicePdf d) {
-    final title = d.name
-        .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')
-        .replaceAll('_', ' ');
+    final title = _titleOf(d);
     return widget.store.docs.any((doc) => doc.title == title);
   }
 
   Future<void> _importChecked() async {
     setState(() => _importing = true);
     var count = 0;
-    for (final d in _found.where((d) => _checked.contains(d.uri))) {
+    final targets = _found.where((d) => _checked.contains(d.uri)).toList();
+    for (final d in targets) {
       final path = await DeviceScanService.importDocument(d.uri);
       if (path == null) continue;
-      final doc = await widget.store.importFile(File(path));
+      final file = File(path);
+      final PdfDoc doc;
+      try {
+        doc = await widget.store.importFile(file, title: _titleOf(d));
+      } catch (_) {
+        continue; // 読めない1件のために、残りを止めない
+      } finally {
+        await deleteTempCopy(file);
+      }
       try {
         final bytes = await File(widget.store.filePathOf(doc)).readAsBytes();
         final info = await PdfOps.info(bytes);
@@ -76,7 +87,10 @@ class _DeviceScanScreenState extends State<DeviceScanScreen> {
     await widget.store.save();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('$count件を本棚に入れました')));
+        SnackBar(
+            content: Text(count == targets.length
+                ? '$count件を本棚に入れました'
+                : '$count件を本棚に入れました。${targets.length - count}件は読めませんでした')));
     Navigator.pop(context);
   }
 

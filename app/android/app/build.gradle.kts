@@ -64,6 +64,13 @@ flutter {
     source = "../.."
 }
 
+dependencies {
+    // 文字化（OCR）の日本語モデル。プラグインには欧文しか入っておらず、
+    // これが無いと文字化を始めた瞬間に ClassNotFoundException でアプリごと落ちる。
+    // 版はプラグイン（google_mlkit_text_recognition）が参照するものに合わせる
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+}
+
 // R-01（v1.6.0→v1.6.1で方式変更）：ML Kit の診断データ送信を止める。
 //
 // v1.6.0 では transport-backend-cct を Gradle でモジュールごと除外したが、

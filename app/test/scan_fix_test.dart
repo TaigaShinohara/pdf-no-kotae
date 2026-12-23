@@ -129,9 +129,9 @@ void main() {
 
     await tester.tap(find.text('紙をスキャンして送りたい'));
     await flushUntil(
-        tester, find.text('スキャンできませんでした。時間をおいて、もう一度試してください。'));
+        tester, find.text('スキャンできませんでした。もう一度試してください。'));
 
-    expect(find.text('スキャンできませんでした。時間をおいて、もう一度試してください。'),
+    expect(find.text('スキャンできませんでした。もう一度試してください。'),
         findsOneWidget);
     expect(opened, isNull);
     // アプリは生きていて本棚のまま

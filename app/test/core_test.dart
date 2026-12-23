@@ -117,26 +117,24 @@ void main() {
   });
 
   group('ページ操作の実行前確認（UX-01）', () {
-    test('注釈がある時だけ「注釈は消えます」が出る', () {
+    test('一緒に消える印がある時だけ、その件数が出る', () {
       final withAnn = pageOpConfirmMessage(
         actionDescription: '選択したページを右へ90°回します。',
-        annotationCount: 3,
+        lostAnnotationCount: 3,
       );
-      expect(withAnn, contains('注釈（3件）はすべて消えます'));
+      expect(withAnn, contains('印（3件）も消えます'));
 
       final noAnn = pageOpConfirmMessage(
         actionDescription: '選択したページを右へ90°回します。',
-        annotationCount: 0,
-      );
-      expect(noAnn, isNot(contains('注釈')));
+              );
+      expect(noAnn, isNot(contains('印')));
       expect(noAnn, isNot(contains('取り消せません')));
     });
 
     test('取り消し不能な操作はその旨が出る', () {
       final msg = pageOpConfirmMessage(
         actionDescription: '選択した1ページを消します。',
-        annotationCount: 0,
-        irreversible: true,
+                irreversible: true,
       );
       expect(msg, contains('取り消せません'));
     });
@@ -348,7 +346,7 @@ void main() {
     });
 
     test('利用者向けエラー文には例外の生文が入らない（C-5）', () {
-      final msg = friendlyErrorMessage('保存');
+      final msg = friendlyErrorMessage('保存できませんでした');
       expect(msg, contains('保存できませんでした'));
       expect(msg, isNot(contains('Exception')));
     });
