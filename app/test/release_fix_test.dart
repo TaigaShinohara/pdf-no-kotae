@@ -220,14 +220,11 @@ void main() {
     await tester.tap(find.byType(Image).first, warnIfMissed: false);
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.text('ここにサインする'));
-    await flushUntil(tester, find.text('署名を貼りました。次は相手に送りましょう'));
-    // スナックバーのスライドインが終わるまで待つ（途中位置ではタップできない）
-    await tester.pump(const Duration(milliseconds: 600));
-    await tester.pump();
-
-    // 直行導線の仕上げ：「送る」アクション付きの案内が出る
-    expect(find.text('署名を貼りました。次は相手に送りましょう'), findsOneWidget);
-    await tester.tap(find.widgetWithText(SnackBarAction, '送る'));
+    // 直行導線の仕上げ：「相手に返す」が出る（続きは return_flow_test.dart）
+    await flushUntil(tester, find.text('相手に返す'));
+    expect(find.text('相手に返す'), findsOneWidget);
+    // 保存や印刷は、これまでどおり「送る」から選べる
+    await tester.tap(find.text('送る'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
 

@@ -7,6 +7,7 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:pdfx/pdfx.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'core.dart';
 import 'pdf_ops.dart';
@@ -15,6 +16,23 @@ import 'pdf_ops.dart';
 /// 例外オブジェクトの生文（英語・コード）は利用者に出さない。
 /// [what] は「送れませんでした」のように、起きたことをそのまま書く。
 String friendlyErrorMessage(String what) => '$what。もう一度試してください。';
+
+/// 文書を共有する。共有先を選んだ時だけ true（選ばずに閉じたら false）。
+/// 署名した文書なら、返した日も残す
+Future<bool> shareDocFile(LibraryStore store, PdfDoc doc, File file) async {
+  final result =
+      await Share.shareXFiles([XFile(file.path)], subject: doc.title);
+  if (result.status != ShareResultStatus.success) return false;
+  if (doc.signedAt > 0) {
+    doc.sharedAt = DateTime.now().millisecondsSinceEpoch;
+    try {
+      await store.save();
+    } catch (_) {
+      // 共有はできている。記録が残せないことを、送れなかったとは伝えない
+    }
+  }
+  return true;
+}
 
 /// バイト数を人が読める形にする（例：3.2MB）
 String formatBytes(int bytes) {

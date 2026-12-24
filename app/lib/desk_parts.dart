@@ -145,6 +145,54 @@ class CapsuleButton extends StatelessWidget {
   }
 }
 
+/// 署名した後の一手。返すまで道具バーの上に出し続け、
+/// 共有できたら、用事が終わったことを同じ場所で示す
+class ReturnBar extends StatelessWidget {
+  const ReturnBar({
+    super.key,
+    required this.done,
+    required this.onReturn,
+    required this.onClose,
+    this.onUndo,
+  });
+
+  final bool done;
+  final VoidCallback onReturn;
+  final VoidCallback onClose;
+  final VoidCallback? onUndo; // 直前の署名を取り消せる時だけ
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Row(children: [
+          if (done) ...[
+            Expanded(
+              child: Semantics(
+                liveRegion: true,
+                child: const DeskLabel('共有しました'),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ] else if (onUndo != null) ...[
+            CapsuleButton(label: '元に戻す', height: 56, onPressed: onUndo),
+            const SizedBox(width: 8),
+          ],
+          Expanded(
+            child: FilledButton(
+              style: FilledButton.styleFrom(minimumSize: const Size(0, 56)),
+              onPressed: done ? onClose : onReturn,
+              child: Text(done ? '本棚に戻る' : '相手に返す'),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
 /// 画面の下に浮く墨色の道具バー
 class InkBar extends StatelessWidget {
   const InkBar({super.key, required this.child, this.radius = 36});
