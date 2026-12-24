@@ -6,7 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 /// 注釈の種類
-enum AnnKind { highlight, underline, strikethrough, note, stroke }
+enum AnnKind { highlight, underline, strikethrough, note, stroke, text, check }
 
 class Annotation {
   Annotation({
@@ -17,16 +17,21 @@ class Annotation {
     this.text,
     this.points,
     this.color = _defaultColor,
+    this.turns = 0,
   });
 
   final String id;
   final int page; // 0-based
   final AnnKind kind;
-  // highlight/underline: [x, y, w, h] (0..1 relative). note: [x, y, 0, 0]
+  // highlight/underline/text/check: [x, y, w, h] (0..1 relative). note: [x, y, 0, 0]
   final List<double> rect;
-  final String? text; // note の本文
+  final String? text; // note と text の本文
   final List<double>? points; // stroke: [x0,y0,x1,y1,...] (0..1 relative)
   final int color;
+  final int turns; // text/check を置いた後に、ページを右へ何回まわしたか
+
+  /// 書類の空欄を埋めるもの（文字・チェック）
+  bool get isFill => kind == AnnKind.text || kind == AnnKind.check;
 
   static const _defaultColor = 0xFFFFEB3B;
 
@@ -40,7 +45,18 @@ class Annotation {
       rect: rect,
       text: text,
       points: points,
-      color: color);
+      color: color,
+      turns: turns);
+
+  Annotation withRect(List<double> newRect) => Annotation(
+      id: id,
+      page: page,
+      kind: kind,
+      rect: newRect,
+      text: text,
+      points: points,
+      color: color,
+      turns: turns);
 
   Annotation withText(String newText) => Annotation(
       id: id,
@@ -49,7 +65,8 @@ class Annotation {
       rect: rect,
       text: newText,
       points: points,
-      color: color);
+      color: color,
+      turns: turns);
 
   /// ページを右へ90°回した時に、同じ場所へ付いてくる注釈。
   /// 下線・取り消し線は横線しか持てないため、縦になる時は線として持つ。
@@ -83,6 +100,7 @@ class Annotation {
               ]
             ],
       color: color,
+      turns: isFill ? (turns + 1) % 4 : 0,
     );
   }
 
@@ -94,6 +112,7 @@ class Annotation {
         'text': text,
         'points': points,
         'color': color,
+        if (turns != 0) 'turns': turns,
       };
 
   factory Annotation.fromJson(Map<String, dynamic> j) => Annotation(
@@ -106,6 +125,7 @@ class Annotation {
             ?.map((e) => (e as num).toDouble())
             .toList(),
         color: (j['color'] as num?)?.toInt() ?? _defaultColor,
+        turns: j['turns'] is num ? (j['turns'] as num).toInt() % 4 : 0,
       );
 
   /// 防御的パース（v1.5.0）。壊れた注釈1件で文書ごと読めなくならないよう、
@@ -142,6 +162,7 @@ class Annotation {
             ? pointsRaw.map((e) => e is num ? e.toDouble() : 0.0).toList()
             : null,
         color: (j['color'] as num?)?.toInt() ?? _defaultColor,
+        turns: j['turns'] is num ? (j['turns'] as num).toInt() % 4 : 0,
       );
     } catch (_) {
       return null;

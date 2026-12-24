@@ -17,6 +17,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'core.dart';
 import 'desk_parts.dart';
+import 'fill_mark.dart';
 import 'page_ops.dart';
 import 'pdf_ops.dart';
 import 'services.dart';
@@ -46,8 +47,8 @@ class ReaderScreen extends StatefulWidget {
       debugOpenDocument;
 
   final Future<void> Function(List<File> images) onImportImages;
-  // 本棚の「サインして返したい」入り口から開いた時は、読み込み完了後に
-  // 署名シートを自動で出す（v1.4.0：使用ケース起点の直行導線）
+  // 本棚の「サイン」から開いた時は、まず書類を読めるように見せ、
+  // 署名を済ませるまで道具バー（朱の「署名」）を出したままにする
   final bool startWithSign;
   // スキャンで作ったPDFの取り込み（F42：読む画面の道具からも作れる）
   final Future<void> Function(File pdfFile)? onImportScanPdf;
@@ -76,7 +77,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
   final List<String> _writtenIds = [];
   bool _jobRunning = false;
   bool _ownJob = false; // この画面で始めた処理か
-  bool _signKickDone = false; // 署名直行の自動表示は初回読み込みの1回だけ
   bool _keepAwake = false;
   bool _speaking = false;
   int _speakingPage = 0; // 読み上げ中のページ（UX-15の帯表示用）
@@ -114,7 +114,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       if (mounted &&
           _annMode == null &&
           _signature == null &&
-          !doc.awaitingReturn) {
+          !doc.awaitingReturn &&
+          !(widget.startWithSign && doc.signedAt == 0)) {
         setState(() => _showBars = false);
       }
     });
@@ -222,13 +223,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
       if (_texts.isEmpty) unawaited(_loadTexts());
       _notifyPendingJobResult();
       _prefetchAround(_page);
-      // v1.4.0：「サインして返したい」から開いたら、署名シートまで一直線に進む
-      if (widget.startWithSign && !_signKickDone) {
-        _signKickDone = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _showSignSheet();
-        });
-      }
     } catch (e) {
       if (gen != _openGen || !mounted) return; // 新しい _open が走っている
       // パスワード付きか確認（ファイル自体が読めない場合もここで受ける）
@@ -534,29 +528,83 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return null;
   }
 
-  Future<String?> _askNote({String initial = ''}) async {
+  Future<String?> _askText(
+      {required String title,
+      required String done,
+      String initial = '',
+      bool withDate = false}) async {
     final ctrl = TextEditingController(text: initial);
     final text = await showDialog<String>(
       context: _ui,
       builder: (c) => AlertDialog(
-        title: const Text('メモ'),
-        content: TextField(
-            controller: ctrl, autofocus: true, minLines: 1, maxLines: 6),
+        title: Text(title),
+        scrollable: true,
+        content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                  controller: ctrl, autofocus: true, minLines: 1, maxLines: 6),
+              if (withDate)
+                TextButton.icon(
+                  icon: const Icon(Icons.today_outlined),
+                  label: const Text('今日の日付'),
+                  onPressed: () {
+                    final t = DateTime.now();
+                    ctrl.text += '${t.year}年${t.month}月${t.day}日';
+                    ctrl.selection =
+                        TextSelection.collapsed(offset: ctrl.text.length);
+                  },
+                ),
+            ]),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(c), child: const Text('やめる')),
           FilledButton(
               onPressed: () => Navigator.pop(c, ctrl.text.trim()),
-              child: const Text('残す')),
+              child: Text(done)),
         ],
       ),
     );
     return text == null || text.isEmpty ? null : text;
   }
 
+  Future<String?> _askNote({String initial = ''}) =>
+      _askText(title: 'メモ', done: '残す', initial: initial);
+
+  Future<String?> _askFill({String initial = ''}) => _askText(
+      title: '文字', done: '書き込む', initial: initial, withDate: true);
+
+  double _fillScale = 1; // 直前に決めた文字の大きさを、次にも使う
+  bool _fillHinted = false;
+
+  void _addFill(int page, AnnKind kind, Offset pos, Size size, String text) {
+    _addAnnotation(page, kind,
+        rect: fillRect(kind, text, pos, size, _fillScale),
+        text: kind == AnnKind.text ? text : null);
+    if (_fillHinted) return;
+    _fillHinted = true;
+    _toast('指で動かせます。触ると直せます');
+  }
+
+  void _replaceAnnotation(Annotation a) {
+    setState(() => doc.annotations = [
+          for (final x in doc.annotations) x.id == a.id ? a : x
+        ]);
+    store.save();
+  }
+
   /// 付けた印を触った時：メモは読めて直せる。どの印も消せる
   Future<void> _showAnnotation(Annotation a) async {
     final isNote = a.kind == AnnKind.note;
+    final isText = a.kind == AnnKind.text;
+    ListTile item(
+            BuildContext c, IconData icon, String label, String value) =>
+        ListTile(
+          leading: Icon(icon),
+          title: Text(label),
+          onTap: () => Navigator.pop(c, value),
+        );
     final choice = await showActionSheet<String>(
       _ui,
       (c) => [
@@ -569,30 +617,37 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   style: const TextStyle(fontSize: 16, height: 1.6)),
             ),
           ),
-          ListTile(
-            leading: const Icon(Icons.edit_outlined),
-            title: const Text('書き直す'),
-            onTap: () => Navigator.pop(c, 'edit'),
-          ),
         ],
-        ListTile(
-          leading: const Icon(Icons.delete_outline),
-          title: Text(isNote ? 'メモを消す' : 'この印を消す'),
-          onTap: () => Navigator.pop(c, 'delete'),
-        ),
+        if (isNote || isText) item(c, Icons.edit_outlined, '書き直す', 'edit'),
+        if (a.isFill) ...[
+          item(c, Icons.add, '大きくする', 'bigger'),
+          item(c, Icons.remove, '小さくする', 'smaller'),
+        ],
+        item(
+            c,
+            Icons.delete_outline,
+            isNote
+                ? 'メモを消す'
+                : isText
+                    ? '文字を消す'
+                    : 'この印を消す',
+            'delete'),
       ],
     );
     if (!mounted) return;
     if (choice == 'delete') {
       _removeAnnotation(a);
     } else if (choice == 'edit') {
-      final text = await _askNote(initial: a.text ?? '');
+      final now = a.text ?? '';
+      final text =
+          await (isText ? _askFill(initial: now) : _askNote(initial: now));
       if (text == null || !mounted) return;
-      setState(() => doc.annotations = [
-            for (final x in doc.annotations)
-              x.id == a.id ? x.withText(text) : x
-          ]);
-      await store.save();
+      _replaceAnnotation(
+          (isText ? a.withRect(fillRectForText(a, text)) : a).withText(text));
+    } else if (choice == 'bigger' || choice == 'smaller') {
+      final by = choice == 'bigger' ? 1.25 : 0.8;
+      _fillScale = (_fillScale * by).clamp(0.5, 4.0);
+      _replaceAnnotation(a.withRect(fillRectScaled(a, by)));
     }
   }
 
@@ -616,6 +671,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
         break;
       case AnnKind.note:
         break;
+      case AnnKind.text:
+      case AnnKind.check:
+        final a = fillAt(
+            doc.annotations.where((a) => a.page == page).toList(), start, size);
+        if (a == null) return;
+        _replaceAnnotation(a.withRect(fillRectMoved(a, end - start, size)));
     }
   }
 
@@ -632,6 +693,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final hit = _annotationAt(page, pos, size);
     if (hit != null && (_annMode != null || hit.kind == AnnKind.note)) {
       await _showAnnotation(hit);
+      return;
+    }
+    if (_annMode == AnnKind.check) {
+      _addFill(page, AnnKind.check, pos, size, '');
+      return;
+    }
+    if (_annMode == AnnKind.text) {
+      final text = await _askFill();
+      if (text == null || !mounted) return;
+      _addFill(page, AnnKind.text, pos, size, text);
       return;
     }
     if (_annMode == AnnKind.note) {
@@ -1631,6 +1702,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         onJump: _jumpTo,
                         onWrite: _showWriteBar,
                         onSign: _showSignSheet,
+                        signed: doc.signedAt > 0,
                         onPages: _openPageOps,
                         onSend: _showSendSheet,
                         onMore: _showTools,
@@ -1681,7 +1753,26 @@ class _ReaderScreenState extends State<ReaderScreen> {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          DeskLabel(placed ? '指で動かせます。角で大きさを変えられます' : '署名を置く場所をタップしてください'),
+          if (placed || pageCount <= 1)
+            DeskLabel(placed
+                ? '指で動かせます。角で大きさを変えられます'
+                : '署名を置く場所をタップしてください')
+          else
+            // 置くページを探せるように、ページ送りを添える
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              IconButton(
+                icon: const Icon(Icons.chevron_left),
+                tooltip: '前のページ',
+                onPressed: _page > 0 ? () => _stepPage(-1) : null,
+              ),
+              const Flexible(child: DeskLabel('署名を置く場所をタップしてください')),
+              IconButton(
+                icon: const Icon(Icons.chevron_right),
+                tooltip: '次のページ',
+                onPressed:
+                    _page < pageCount - 1 ? () => _stepPage(1) : null,
+              ),
+            ]),
           if (placed) ...[
             const SizedBox(height: 12),
             ConstrainedBox(
@@ -1755,11 +1846,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   ),
                 ),
               ),
-              if (_signature != null)
+              if (_signature != null) ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text('${_page + 1} / $pageCount',
+                      style: TextStyle(
+                          fontSize: 14, color: colors.onSurfaceVariant)),
+                ),
                 TextButton(
                   onPressed: () => setState(() => _signature = null),
                   child: const Text('やめる'),
-                )
+                ),
+              ]
               else if (!editing) ...[
                 IconButton(
                   icon: const Icon(Icons.search),
@@ -1804,18 +1902,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+        // 幅360の端末でも、道具1つに48の幅を残す
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
         child: InkBar(
           radius: 28,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+            padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Row(children: [
+                  tool(AnnKind.text, '文字', Icons.title),
+                  tool(AnnKind.check, 'チェック', Icons.check),
                   tool(AnnKind.highlight, 'マーカー', Icons.border_color_outlined),
                   tool(AnnKind.underline, '下線', Icons.format_underlined),
-                  tool(AnnKind.strikethrough, '取り消し線', Icons.strikethrough_s),
+                  tool(AnnKind.strikethrough, '取消線', Icons.strikethrough_s),
                   tool(AnnKind.note, 'メモ', Icons.sticky_note_2_outlined),
                   tool(AnnKind.stroke, '手書き', Icons.gesture),
                 ]),
@@ -2278,6 +2379,8 @@ class _PageViewState extends State<_PageView> {
                   draftRect: _dragStart != null && _dragNow != null
                       ? Rect.fromPoints(_dragStart!, _dragNow!)
                       : null,
+                  dragFrom: _dragStart,
+                  dragTo: _dragNow,
                   draftKind: widget.annMode),
             ),
             Positioned.fill(
@@ -2367,13 +2470,19 @@ Rect markRect(AnnKind kind, Offset start, Offset end, Size page) {
 
 class _AnnPainter extends CustomPainter {
   _AnnPainter(this.annotations, this.liveStroke,
-      {this.dark = false, this.draftRect, this.draftKind});
+      {this.dark = false,
+      this.draftRect,
+      this.draftKind,
+      this.dragFrom,
+      this.dragTo});
 
   final bool dark; // 紙を黒くしている間。黒い線が沈まないよう明るくする
   final List<Annotation> annotations;
   final List<double> liveStroke;
   final Rect? draftRect;
   final AnnKind? draftKind;
+  final Offset? dragFrom; // 文字・チェックを動かしている指の、始まりと今
+  final Offset? dragTo;
 
   Color _pen(int value) {
     final color = Color(value);
@@ -2382,6 +2491,12 @@ class _AnnPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final from = dragFrom, to = dragTo;
+    final moving = from != null &&
+            to != null &&
+            (draftKind == AnnKind.text || draftKind == AnnKind.check)
+        ? fillAt(annotations, from, size)
+        : null;
     for (final a in annotations) {
       switch (a.kind) {
         case AnnKind.highlight:
@@ -2439,6 +2554,16 @@ class _AnnPainter extends CustomPainter {
               paint,
             );
           }
+        case AnnKind.text:
+        case AnnKind.check:
+          final r =
+              a == moving ? fillRectMoved(a, to! - from!, size) : a.rect;
+          paintFill(
+              canvas,
+              Rect.fromLTWH(r[0] * size.width, r[1] * size.height,
+                  r[2] * size.width, r[3] * size.height),
+              a,
+              color: _pen(0xFF212121));
       }
     }
     if (liveStroke.length >= 4) {
@@ -2651,6 +2776,10 @@ class _SignSheet extends StatefulWidget {
 
 class _SignSheetState extends State<_SignSheet> {
   final Map<String, TextEditingController> _ctrls = {};
+  final Map<String, String> _picked = {}; // チェック欄・1つ選ぶ欄の値
+
+  static final _sealButton = FilledButton.styleFrom(
+      backgroundColor: AppColors.seal, foregroundColor: AppColors.paper);
   final GlobalKey _padKey = GlobalKey();
   final List<Offset?> _points = [];
   final TextEditingController _nameCtrl = TextEditingController();
@@ -2666,6 +2795,9 @@ class _SignSheetState extends State<_SignSheet> {
     _saved = widget.savedSignatures.reversed.toList(); // 新しい順
     for (final f in widget.fields.where((f) => f.isText)) {
       _ctrls[f.name] = TextEditingController(text: f.value);
+    }
+    for (final f in widget.fields.where((f) => f.canFill && !f.isText)) {
+      _picked[f.name] = f.value;
     }
   }
 
@@ -2734,7 +2866,7 @@ class _SignSheetState extends State<_SignSheet> {
                   title: const Text('直前の署名を取り消す'),
                   onTap: widget.onUndo,
                 ),
-              if (widget.fields.any((f) => !f.isText))
+              if (widget.fields.any((f) => !f.canFill))
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text('入力できない欄があります。',
@@ -2742,20 +2874,44 @@ class _SignSheetState extends State<_SignSheet> {
                           color:
                               Theme.of(context).colorScheme.onSurfaceVariant)),
                 ),
-              if (_ctrls.isNotEmpty) ...[
+              if (_ctrls.isNotEmpty || _picked.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 const Text('フォーム入力',
                     style: TextStyle(fontWeight: FontWeight.w700)),
-                for (final e in _ctrls.entries)
-                  TextField(
-                    controller: e.value,
-                    decoration: InputDecoration(labelText: e.key),
-                  ),
+                for (final f in widget.fields)
+                  if (f.isText)
+                    TextField(
+                      controller: _ctrls[f.name],
+                      decoration: InputDecoration(labelText: f.name),
+                    )
+                  else if (f.isCheck)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(f.name),
+                      value: _picked[f.name]!.isNotEmpty,
+                      onChanged: (v) => setState(() => _picked[f.name] =
+                          v == true ? FormFieldInfo.checkedValue : ''),
+                    )
+                  else if (f.canFill)
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: f.options.contains(_picked[f.name])
+                          ? _picked[f.name]
+                          : null,
+                      decoration: InputDecoration(labelText: f.name),
+                      items: [
+                        for (final o in f.options.toSet())
+                          DropdownMenuItem(value: o, child: Text(o)),
+                      ],
+                      onChanged: (v) => _picked[f.name] = v ?? '',
+                    ),
                 const SizedBox(height: 8),
                 FilledButton(
                   onPressed: () async {
-                    await widget.onFillForm(
-                        _ctrls.map((k, v) => MapEntry(k, v.text)));
+                    await widget.onFillForm({
+                      ..._picked,
+                      for (final e in _ctrls.entries) e.key: e.value.text,
+                    });
                     if (mounted) Navigator.pop(context);
                   },
                   child: const Text('フォームを保存する'),
@@ -2807,6 +2963,7 @@ class _SignSheetState extends State<_SignSheet> {
                     ),
                     const Spacer(),
                     FilledButton(
+                      style: _sealButton,
                       onPressed: _points.isEmpty ? null : _captureSignature,
                       child: const Text('この署名を使う'),
                     ),
@@ -2824,6 +2981,7 @@ class _SignSheetState extends State<_SignSheet> {
                 Align(
                   alignment: Alignment.centerRight,
                   child: FilledButton(
+                    style: _sealButton,
                     onPressed:
                         _nameCtrl.text.trim().isEmpty ? null : _makeTextSignature,
                     child: const Text('この署名を使う'),
@@ -2847,6 +3005,7 @@ class _SignSheetState extends State<_SignSheet> {
                     ),
                     const Spacer(),
                     FilledButton(
+                      style: _sealButton,
                       onPressed: _pickedImage == null
                           ? null
                           : () => _useSignature(_pickedImage!,

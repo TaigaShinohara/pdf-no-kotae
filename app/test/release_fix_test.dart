@@ -160,7 +160,7 @@ void mockPlatformPlugins() {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('R-07 署名直行：署名シート自動表示→置く→確定→送るシートまで通し',
+  testWidgets('R-07 サインから開く：書類を読む→署名→置く→確定→送るシートまで通し',
       (tester) async {
     mockPlatformPlugins();
     tester.view.physicalSize = const Size(900, 1600);
@@ -195,10 +195,13 @@ void main() {
         startWithSign: true,
       ),
     ));
+    // まず書類を見せる。署名の画面は、読んでから自分で開く
+    await flushUntil(tester, find.text('署名'));
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text('フォームと署名'), findsNothing);
+    await tester.tap(find.text('署名'));
     await flushUntil(tester, find.text('フォームと署名'));
     await tester.pump(const Duration(milliseconds: 500));
-
-    // 読み込み完了後に署名シートが自動で出る
     expect(find.text('フォームと署名'), findsOneWidget);
 
     // 「文字」で署名を作る

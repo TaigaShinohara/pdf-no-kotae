@@ -10,6 +10,7 @@ import 'package:image/image.dart' as img;
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'core.dart';
+import 'fill_mark.dart';
 import 'pdf_structure.dart';
 
 /// isolate 用の入口（compute はトップレベル関数を要求する）
@@ -30,10 +31,17 @@ class OutlineItem {
 }
 
 class FormFieldInfo {
-  FormFieldInfo(this.name, this.value, this.isText);
+  FormFieldInfo(this.name, this.value, this.isText,
+      {this.isCheck = false, this.options = const []});
   final String name;
-  String value;
+  String value; // チェック欄は、付いていれば checkedValue
   final bool isText;
+  final bool isCheck;
+  final List<String> options; // 1つ選ぶ欄の選択肢
+
+  static const checkedValue = 'on';
+
+  bool get canFill => isText || isCheck || options.isNotEmpty;
 }
 
 /// Syncfusion を使った PDF 操作（純Dart・端末内で完結）
@@ -208,7 +216,16 @@ class PdfOps {
         final f = doc.form.fields[i];
         if (f is PdfTextBoxField) {
           fields.add(FormFieldInfo(f.name ?? '', f.text, true));
-        } else {
+        } else if (f is PdfCheckBoxField) {
+          fields.add(FormFieldInfo(f.name ?? '',
+              f.isChecked ? FormFieldInfo.checkedValue : '', false,
+              isCheck: true));
+        } else if (_choicesOf(f) case final options?) {
+          final now = _choiceOf(f);
+          fields.add(FormFieldInfo(f.name ?? '',
+              now >= 0 && now < options.length ? options[now] : '', false,
+              options: options));
+        } else if (f is! PdfSignatureField && f is! PdfButtonField) {
           fields.add(FormFieldInfo(f.name ?? '', '', false));
         }
       }
@@ -220,7 +237,34 @@ class PdfOps {
     return fields;
   }
 
-  /// フォーム入力を保存した新しいバイト列を返す
+  /// 1つ選ぶ欄（丸いボタン・引き出し）の選択肢。ほかの欄は null
+  static List<String>? _choicesOf(PdfField f) => switch (f) {
+        PdfRadioButtonListField() => [
+            for (var i = 0; i < f.items.count; i++) f.items[i].value
+          ],
+        PdfComboBoxField() => [
+            for (var i = 0; i < f.items.count; i++) f.items[i].text
+          ],
+        _ => null,
+      };
+
+  static int _choiceOf(PdfField f) => switch (f) {
+        PdfRadioButtonListField() => f.selectedIndex,
+        PdfComboBoxField() => f.selectedIndex,
+        _ => -1,
+      };
+
+  /// 欧文用の字体は日本語を持たず、値は残っても紙の上から消えてしまう
+  static void _setFieldText(PdfTextBoxField f, String value) {
+    if (value.runes.any((r) => r > 0xFF)) {
+      final size = f.font.size;
+      f.font = PdfCjkStandardFont(
+          PdfCjkFontFamily.heiseiKakuGothicW5, size > 0 ? size : 10);
+    }
+    f.text = value;
+  }
+
+  /// フォーム入力を保存した新しいバイト列を返す。変えていない欄には触れない
   static Future<List<int>> fillForm(
       List<int> bytes, Map<String, String> values,
       {String? password}) async {
@@ -228,8 +272,18 @@ class PdfOps {
     try {
       for (var i = 0; i < doc.form.fields.count; i++) {
         final f = doc.form.fields[i];
-        if (f is PdfTextBoxField && values.containsKey(f.name ?? '')) {
-          f.text = values[f.name ?? '']!;
+        final value = values[f.name ?? ''];
+        if (value == null) continue;
+        if (f is PdfTextBoxField) {
+          if (f.text != value) _setFieldText(f, value);
+        } else if (f is PdfCheckBoxField) {
+          final on = value.isNotEmpty;
+          if (f.isChecked != on) f.isChecked = on;
+        } else {
+          final at = _choicesOf(f)?.indexOf(value) ?? -1;
+          if (at < 0 || at == _choiceOf(f)) continue;
+          if (f is PdfRadioButtonListField) f.selectedIndex = at;
+          if (f is PdfComboBoxField) f.selectedIndex = at;
         }
       }
       return await doc.save();
@@ -356,6 +410,10 @@ class PdfOps {
             ));
           case AnnKind.stroke:
             _drawVisual(page, (g, size) => _drawStroke(g, size, a));
+          case AnnKind.text:
+          case AnnKind.check:
+            final png = await renderFill(a, rect.size);
+            _drawVisual(page, (g, _) => g.drawImage(PdfBitmap(png), rect));
         }
       }
       return await doc.save();
@@ -405,6 +463,13 @@ class PdfOps {
         final note = a.kind == AnnKind.note && (a.text ?? '').isNotEmpty
             ? await renderNoteTextImage(a.text!, fontFamily: noteFontFamily)
             : null;
+        final visual = visualSizeOf(page);
+        final fill = a.isFill
+            ? await renderFill(
+                a,
+                ui.Size(
+                    a.rect[2] * visual.width, a.rect[3] * visual.height))
+            : null;
         _drawVisual(page, (g, size) {
           double x(double v) => v * size.width;
           double y(double v) => v * size.height;
@@ -439,6 +504,12 @@ class PdfOps {
               }
             case AnnKind.stroke:
               _drawStroke(g, size, a);
+            case AnnKind.text:
+            case AnnKind.check:
+              g.drawImage(
+                  PdfBitmap(fill!),
+                  ui.Rect.fromLTWH(
+                      x(a.rect[0]), y(a.rect[1]), x(a.rect[2]), y(a.rect[3])));
           }
         });
       }

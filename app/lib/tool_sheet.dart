@@ -192,8 +192,10 @@ class ReaderBottomBar extends StatefulWidget {
     required this.onPages,
     required this.onSend,
     required this.onMore,
+    this.signed = false,
   });
 
+  final bool signed; // 署名を済ませた文書では、署名のボタンを目立たせない
   final int page; // 0-based
   final int pageCount;
   final ValueChanged<int> onJump;
@@ -261,6 +263,7 @@ class _ReaderBottomBarState extends State<ReaderBottomBar> {
                 InkBarButton(
                     icon: Icons.draw_outlined,
                     label: '署名',
+                    seal: !widget.signed,
                     onTap: widget.onSign),
                 InkBarButton(
                     icon: Icons.file_copy_outlined,
