@@ -1756,7 +1756,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           if (placed || pageCount <= 1)
             DeskLabel(placed
                 ? '指で動かせます。角で大きさを変えられます'
-                : '署名を置く場所をタップしてください')
+                : '署名を置く場所をタップ')
           else
             // 置くページを探せるように、ページ送りを添える
             Row(mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -1765,7 +1765,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 tooltip: '前のページ',
                 onPressed: _page > 0 ? () => _stepPage(-1) : null,
               ),
-              const Flexible(child: DeskLabel('署名を置く場所をタップしてください')),
+              const Flexible(child: DeskLabel('署名を置く場所をタップ')),
               IconButton(
                 icon: const Icon(Icons.chevron_right),
                 tooltip: '次のページ',
@@ -2895,6 +2895,8 @@ class _SignSheetState extends State<_SignSheet> {
                   else if (f.canFill)
                     DropdownButtonFormField<String>(
                       isExpanded: true,
+                      // 文字の欄と同じ太さにそろえる
+                      style: Theme.of(context).textTheme.bodyLarge,
                       initialValue: f.options.contains(_picked[f.name])
                           ? _picked[f.name]
                           : null,

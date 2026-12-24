@@ -215,7 +215,7 @@ void main() {
       await tester.ensureVisible(find.text('この署名を使う'));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('この署名を使う'));
-      await flushUntil(tester, find.text('署名を置く場所をタップしてください'));
+      await flushUntil(tester, find.text('署名を置く場所をタップ'));
       await settle(tester);
     }
 
