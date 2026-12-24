@@ -226,12 +226,14 @@ class InkBarButton extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.selected = false,
+    this.seal = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
   final bool selected;
+  final bool seal; // 署名の時だけ
 
   @override
   Widget build(BuildContext context) {
@@ -250,9 +252,9 @@ class InkBarButton extends StatelessWidget {
           child: Container(
             height: 60,
             padding: const EdgeInsets.symmetric(horizontal: 2),
-            decoration: selected
+            decoration: selected || seal
                 ? BoxDecoration(
-                    color: AppColors.paper,
+                    color: seal ? AppColors.seal : AppColors.paper,
                     borderRadius: BorderRadius.circular(24))
                 : null,
             child: FittedBox(
