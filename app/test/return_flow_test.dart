@@ -82,7 +82,7 @@ void main() {
     await tester.pump();
     await tester.ensureVisible(find.text('この署名を使う'));
     await tester.tap(find.text('この署名を使う'));
-    await flushUntil(tester, find.text('署名を置く場所をタップしてください'));
+    await flushUntil(tester, find.text('署名を置く場所をタップ'));
     await tester.pump(const Duration(milliseconds: 500));
     await tester.tapAt(tester.getCenter(find.byType(Image).first));
     await tester.pump(const Duration(milliseconds: 400));

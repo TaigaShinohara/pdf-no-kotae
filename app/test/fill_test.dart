@@ -154,7 +154,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.byWidgetPredicate(
         (w) => w is Image && w.image is FileImage));
-    await flushUntil(tester, find.text('署名を置く場所をタップしてください'));
+    await flushUntil(tester, find.text('署名を置く場所をタップ'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('1 / 3'), findsOneWidget);
     await tester.tap(find.byTooltip('次のページ'));

@@ -211,12 +211,12 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('この署名を使う'));
     await flushUntil(
-        tester, find.text('署名を置く場所をタップしてください'));
+        tester, find.text('署名を置く場所をタップ'));
     await tester.pump(const Duration(milliseconds: 500));
 
     // シートが閉じて、配置の案内が出る
     expect(find.text('フォームと署名'), findsNothing);
-    expect(find.text('署名を置く場所をタップしてください'),
+    expect(find.text('署名を置く場所をタップ'),
         findsOneWidget);
 
     // ページをタップして置き、確定で貼る
