@@ -767,7 +767,8 @@ class _ShelfScreenState extends State<ShelfScreen> {
           final file =
               await store.exportFile(doc, '${safeFileName(doc.title)}.$ext');
           await file.writeAsBytes(out);
-          await Share.shareXFiles([XFile(file.path)], subject: doc.title);
+          await shareDocFile(store, doc, file);
+          if (mounted) setState(() {});
         } catch (_) {
           _toast(friendlyErrorMessage('送れませんでした'));
         }
@@ -828,8 +829,15 @@ class _ShelfScreenState extends State<ShelfScreen> {
           if (n > 0) '${doc.lastPage + 1} / $nページ',
           // UX-16：OCR完了は意味の読めないアイコンではなく文言で出す
           if (doc.ocrDone) '文字化済み',
+          if (doc.awaitingReturn) 'まだ返していません',
+          if (doc.returned) '${_monthDay(doc.sharedAt)}に共有',
         ].join('・'),
     };
+  }
+
+  String _monthDay(int millis) {
+    final t = DateTime.fromMillisecondsSinceEpoch(millis);
+    return '${t.month}/${t.day}';
   }
 
   /// OCR・変換の結果の印（UX-02）。文書を開いて結果を見たら消える。
@@ -1234,7 +1242,13 @@ class _ShelfScreenState extends State<ShelfScreen> {
     );
     final button = FilledButton(
       onPressed: () => widget.onOpenDoc(doc),
-      child: Text(firstRun ? '開いてみる' : '続きを読む'),
+      child: Text(firstRun
+          ? '開いてみる'
+          : doc.awaitingReturn
+              ? '開いて返す'
+              : doc.returned
+                  ? 'もう一度見る'
+                  : '続きを読む'),
     );
     return InkWell(
       onTap: () => widget.onOpenDoc(doc),

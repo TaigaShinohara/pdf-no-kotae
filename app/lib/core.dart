@@ -264,6 +264,8 @@ class PdfDoc {
     this.lastJobNote,
     this.lastJobFailed = false,
     this.lastJobOutputs = const [],
+    this.signedAt = 0,
+    this.sharedAt = 0,
   });
 
   final String id;
@@ -296,6 +298,15 @@ class PdfDoc {
   bool lastJobFailed;
   // 直近の変換ジョブが作った成果物ファイルのパス（UX-06：結果通知から「送る」を出す）
   List<String> lastJobOutputs;
+  // 最後に署名した時と、署名した文書を最後に共有した時（epoch millis、0＝まだ）
+  int signedAt;
+  int sharedAt;
+
+  /// 署名したが、まだ相手に返していない
+  bool get awaitingReturn => signedAt > sharedAt;
+
+  /// 署名した文書を共有した。送信まで終えたかは、共有先のアプリの中なので分からない
+  bool get returned => signedAt > 0 && !awaitingReturn;
 
   double get progress =>
       pageCount <= 0 ? 0 : ((lastPage + 1) / pageCount).clamp(0.0, 1.0);
@@ -342,6 +353,8 @@ class PdfDoc {
         'lastJobNote': lastJobNote,
         'lastJobFailed': lastJobFailed,
         'lastJobOutputs': lastJobOutputs,
+        'signedAt': signedAt,
+        'sharedAt': sharedAt,
       };
 
   factory PdfDoc.fromJson(Map<String, dynamic> j) => PdfDoc(
@@ -378,6 +391,8 @@ class PdfDoc {
                 ?.whereType<String>()
                 .toList() ??
             [],
+        signedAt: (j['signedAt'] as num?)?.toInt() ?? 0,
+        sharedAt: (j['sharedAt'] as num?)?.toInt() ?? 0,
       );
 
   /// 防御的パース（v1.5.0）。必須項目（id/title/fileName）が欠けた文書は

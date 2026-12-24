@@ -70,7 +70,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   AnnKind? _annMode;
   _SignaturePlacement? _signature; // 置き場所を決めている途中の署名
   // 直前の署名の取り消し用（貼る前と後の中身）
-  ({List<int> before, List<int> after})? _signUndo;
+  ({List<int> before, List<int> after, int signedAt, int sharedAt})? _signUndo;
+  bool _justShared = false; // 署名した文書を、いま共有し終えたか
   // 今回の「書く」で付けた印（1つ戻す用）
   final List<String> _writtenIds = [];
   bool _jobRunning = false;
@@ -109,7 +110,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _open();
     // UX-03：開いた直後だけバーを数秒見せ、その後は本文だけにする（FLOW_v2 §2）
     _autoHideTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && _annMode == null && _signature == null) {
+      // 返す前の文書では「相手に返す」を消さない
+      if (mounted &&
+          _annMode == null &&
+          _signature == null &&
+          !doc.awaitingReturn) {
         setState(() => _showBars = false);
       }
     });
@@ -159,7 +164,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _annMode != null
           ? 152
           : _showBars
-              ? 156
+              ? (_showReturnBar ? 220 : 156)
               : 48);
 
   /// 中身を書き換えた後に読み直す
@@ -694,20 +699,30 @@ class _ReaderScreenState extends State<ReaderScreen> {
             [rect.left, rect.top, rect.width, rect.height],
             password: _password);
       });
-      _signUndo = (before: before, after: after!);
+      _signUndo = (
+        before: before,
+        after: after!,
+        signedAt: doc.signedAt,
+        sharedAt: doc.sharedAt
+      );
+      doc.signedAt = DateTime.now().millisecondsSinceEpoch;
+      _justShared = false;
+      _showBars = true;
+      await _saveReturnState();
+      // どこから開いた文書でも、続けて「相手に返す」が下に出る
       await _reopen();
-      if (!mounted) return;
-      if (widget.startWithSign) {
-        // v1.4.0：直行導線の仕上げとして、そのまま「送る」へつなぐ
-        _toast('署名を貼りました。次は相手に送りましょう',
-            action: '送る', onAction: _showSendSheet);
-      } else {
-        _toast('署名を貼りました', action: '元に戻す', onAction: _undoSignature);
-      }
     } catch (_) {
       if (mounted) setState(() => _signature = signature);
       _toast(friendlyErrorMessage('署名を貼れませんでした'));
     }
+  }
+
+  /// 文書はもう書き換え終わっている。記録だけ残せなくても、
+  /// 署名の失敗とは伝えない（もう一度貼って二重になるのを防ぐ）
+  Future<void> _saveReturnState() async {
+    try {
+      await store.save();
+    } catch (_) {}
   }
 
   Future<void> _undoSignature() async {
@@ -720,9 +735,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
               listEquals(bytes, undo.after) ? undo.before : null);
       _signUndo = null;
       if (out == null) {
+        if (mounted) setState(() {});
         _toast('署名の後に文書が変わったため、元に戻せません');
         return;
       }
+      doc.signedAt = undo.signedAt;
+      doc.sharedAt = undo.sharedAt;
+      _justShared = false;
+      await _saveReturnState();
       await _reopen();
       _toast('署名を取り消しました');
     } catch (_) {
@@ -1180,6 +1200,34 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
+  bool get _showReturnBar => doc.awaitingReturn || _justShared;
+
+  bool _sharing = false; // 続けて押しても、共有の画面を2つ出さない
+
+  Future<void> _shareDoc() async {
+    if (_sharing) return;
+    _sharing = true;
+    try {
+      // A-1：共有は PDF 標準注釈つきで送る（他のアプリ・PCでも見える）
+      final out = await PdfOps.applyStandardAnnotations(
+          await File(path).readAsBytes(), doc.annotations,
+          password: _password);
+      final tmp = await store.exportFile(doc, '${safeFileName(doc.title)}.pdf');
+      await tmp.writeAsBytes(out);
+      final shared = await shareDocFile(store, doc, tmp);
+      if (mounted && shared && doc.returned) {
+        setState(() {
+          _justShared = true;
+          _showBars = true;
+        });
+      }
+    } catch (_) {
+      _toast(friendlyErrorMessage('送れませんでした'));
+    } finally {
+      _sharing = false;
+    }
+  }
+
   Future<void> _showSendSheet() async {
     final choice = await showActionSheet<String>(
       _ui,
@@ -1211,17 +1259,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
     if (choice == null) return;
     try {
-      final bytes = await File(path).readAsBytes();
       if (choice == 'share') {
-        // A-1：共有は PDF 標準注釈つきで送る（他のアプリ・PCでも見える）
-        final out = await PdfOps.applyStandardAnnotations(
-            bytes, doc.annotations,
-            password: _password);
-        final tmp =
-            await store.exportFile(doc, '${safeFileName(doc.title)}.pdf');
-        await tmp.writeAsBytes(out);
-        await Share.shareXFiles([XFile(tmp.path)], subject: doc.title);
-      } else if (choice == 'device') {
+        await _shareDoc();
+        return;
+      }
+      final bytes = await File(path).readAsBytes();
+      if (choice == 'device') {
         final out = await PdfOps.applyStandardAnnotations(
             bytes, doc.annotations,
             password: _password);
@@ -1249,7 +1292,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             onLayout: (_) async => Uint8List.fromList(baked));
       }
     } catch (_) {
-      _toast(friendlyErrorMessage(choice == 'share' || choice == 'print'
+      _toast(friendlyErrorMessage(choice == 'print'
           ? '送れませんでした'
           : '保存できませんでした'));
     }
@@ -1574,7 +1617,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
                       _buildWriteBar()
                     else if (_signature != null)
                       _buildSignatureBar()
-                    else if (_showBars && !_loading && _error == null)
+                    else if (_showBars && !_loading && _error == null) ...[
+                      if (_showReturnBar)
+                        ReturnBar(
+                          done: !doc.awaitingReturn,
+                          onReturn: _shareDoc,
+                          onUndo: _signUndo == null ? null : _undoSignature,
+                          onClose: () => Navigator.maybePop(context),
+                        ),
                       ReaderBottomBar(
                         page: _page,
                         pageCount: pageCount == 0 ? 1 : pageCount,
@@ -1584,7 +1634,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         onPages: _openPageOps,
                         onSend: _showSendSheet,
                         onMore: _showTools,
-                      )
+                      ),
+                    ]
                     // UX-03：バーを隠した状態でも、ページ番号だけは小さく残す
                     else if (!_loading && _error == null)
                       SafeArea(
@@ -2603,7 +2654,8 @@ class _SignSheetState extends State<_SignSheet> {
   final GlobalKey _padKey = GlobalKey();
   final List<Offset?> _points = [];
   final TextEditingController _nameCtrl = TextEditingController();
-  int _mode = 0; // 0=書く 1=文字 2=画像 3=保存済み
+  // 0=書く 1=文字 2=画像 3=保存済み。保存した署名があれば、それを先に見せる
+  late int _mode = widget.savedSignatures.isEmpty ? 0 : 3;
   bool _saveSignature = true;
   List<File> _saved = [];
   List<int>? _pickedImage;
@@ -2611,7 +2663,7 @@ class _SignSheetState extends State<_SignSheet> {
   @override
   void initState() {
     super.initState();
-    _saved = [...widget.savedSignatures];
+    _saved = widget.savedSignatures.reversed.toList(); // 新しい順
     for (final f in widget.fields.where((f) => f.isText)) {
       _ctrls[f.name] = TextEditingController(text: f.value);
     }
@@ -2715,10 +2767,10 @@ class _SignSheetState extends State<_SignSheet> {
               const SizedBox(height: 6),
               Wrap(
                 children: [
+                  if (_saved.isNotEmpty) _modeChip(3, '保存済み'),
                   _modeChip(0, '書く'),
                   _modeChip(1, '文字'),
                   _modeChip(2, '画像'),
-                  if (_saved.isNotEmpty) _modeChip(3, '保存済み'),
                 ],
               ),
               const SizedBox(height: 8),
@@ -2830,7 +2882,11 @@ class _SignSheetState extends State<_SignSheet> {
                           TextButton(
                             onPressed: () async {
                               await widget.onDeleteSaved?.call(f);
-                              setState(() => _saved.remove(f));
+                              if (!mounted) return;
+                              setState(() {
+                                _saved.remove(f);
+                                if (_saved.isEmpty) _mode = 0;
+                              });
                             },
                             child: const Text('消す'),
                           ),
