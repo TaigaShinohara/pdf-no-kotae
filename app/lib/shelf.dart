@@ -1280,10 +1280,22 @@ class _ShelfScreenState extends State<ShelfScreen> {
             ),
           if (firstRun)
             const Padding(
-              padding: EdgeInsets.fromLTRB(20, 8, 20, 24),
-              child: Text('自分のPDFは、下の「開く」から入れられます。',
-                  style: TextStyle(
-                      fontSize: 14, height: 1.6, color: AppColors.sub)),
+              padding: EdgeInsets.fromLTRB(20, 16, 20, 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(appPromise,
+                      style: TextStyle(
+                          fontSize: 16,
+                          height: 1.6,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.ink)),
+                  SizedBox(height: 12),
+                  Text('自分のPDFは、下の「開く」から入れられます。',
+                      style: TextStyle(
+                          fontSize: 14, height: 1.6, color: AppColors.sub)),
+                ],
+              ),
             ),
         ],
       ),

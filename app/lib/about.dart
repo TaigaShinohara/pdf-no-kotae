@@ -4,6 +4,10 @@ import 'package:flutter/material.dart';
 /// アプリの表示バージョン（pubspec.yaml の version と揃える）
 const String appVersionLabel = '1.8.3';
 
+/// 目指す体験の一文。正本は docs/CONCEPT_v4.md。
+/// 出す場所は docs/ART_DIRECTION.md の5で決めている
+const String appPromise = '届いた書類に、サインして返す。\nそれだけのことが、それだけで終わる。';
+
 /// プライバシーポリシーの全文（C-3）。
 /// 正本は docs/PRIVACY_POLICY.md と同じ文面を保つこと。
 const String privacyPolicyText = '''
@@ -50,6 +54,10 @@ class AboutScreen extends StatelessWidget {
             title: Text('PDFのこたえ',
                 style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
             subtitle: Text('バージョン $appVersionLabel'),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 20),
+            child: Text(appPromise, style: TextStyle(fontSize: 16, height: 1.6)),
           ),
           const Divider(height: 1),
           ListTile(

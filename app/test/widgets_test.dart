@@ -497,6 +497,7 @@ void main() {
     // MOCK_v1 §2：続きカードではなく試し読みの案内
     expect(find.text('続きを読む'), findsNothing);
     expect(find.textContaining('自分のPDFは、下の「開く」'), findsOneWidget);
+    expect(find.text(appPromise), findsOneWidget);
     await tester.tap(find.text('開いてみる'));
     expect(opened?.id, 's1');
   });
@@ -507,6 +508,7 @@ void main() {
     await tester.pump();
     expect(find.text('このアプリについて'), findsOneWidget);
     expect(find.textContaining('バージョン $appVersionLabel'), findsOneWidget);
+    expect(find.text(appPromise), findsOneWidget);
     expect(find.text('データの置き場所'), findsOneWidget);
     expect(find.textContaining('端末の外へ送りません'), findsOneWidget);
     await tester.tap(find.text('プライバシー'));
@@ -550,6 +552,8 @@ void main() {
     ));
     await tester.pump();
     expect(find.text('続きを読む'), findsOneWidget);
+    // 目指す体験の一文は初回だけ。普段の本棚には出さない
+    expect(find.text(appPromise), findsNothing);
     // 3つの用事は、下に固定したボタンでいつも届く
     expect(find.text('開く'), findsOneWidget);
     expect(find.text('スキャン'), findsOneWidget);
